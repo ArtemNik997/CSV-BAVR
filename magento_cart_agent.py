@@ -803,43 +803,23 @@ async def amain(args: argparse.Namespace) -> int:
         info = await wait_for_cdp(handle.port, timeout=5)
         print(f"Browser up: {info.get('Browser')}  CDP: http://127.0.0.1:{handle.port}")
 
+        records: list[dict] = []
         for i, url in enumerate(urls, 1):
             print(f"\n=== [{i}/{len(urls)}] {url} ===")
-            try:
-                result = await run_agent(browser, llm, url, args)
-            except Exception as e:
-                print(f"AGENT FAILED: {type(e).__name__}: {e}")
-                continue
-
-            text = result.final_result() or (
-                str(result.partial) if result.partial else ""
-            )
-            report = parse_report(text)
-            cart = await read_cart(
-                CDP_PORT, url, attempts=3
-            )  # ground truth, not the agent's word
-
-            site = await detect_site(CDP_PORT, url)
-            platform = site["platform"]
-            if platform == "unknown":  # fall back to what the agent reported
-                platform = (report.get("platform") or "unknown").lower()
-
-            print(
-                f"agent: status={result.status} success={result.success} steps={result.steps} "
-                f"time={result.duration_s:.0f}s cost_usd={result.cost_usd}"
-            )
-            if result.error:
-                print("agent error:", result.error)
-            print("final:", (text[:600] + "...") if len(text) > 600 else text)
-            print("report:", report or "(none)")
-            print("cart (independent):", json.dumps(cart, ensure_ascii=False))
-            print(f"verify_magento_cart calls: {VERIFY_CALLS}")
-            print("site (script):", json.dumps(site, ensure_ascii=False))
-            print("platform (resolved):", platform)
-
-            if args.stop_on_success and cart["in_cart"]:
+            rec = await process_url(browser, llm, url, args)
+            records.append(rec)
+            print_record(rec)
+            write_results(args.output, llm, records)
+            if args.stop_on_success and rec["status"] == "success":
+                print("--stop-on-success: stopping after the first verified cart")
                 break
-        # Stages 10-12: platform/Cloudflare detection, statuses, results JSON, screenshot
+
+        print("\n=== Summary ===")
+        for rec in records:
+            print(f"  {rec['status']:<20} {rec['platform']:<12} {rec['url']}")
+        print(f"Results written to {args.output}")
+        # Stage 12: checkout screenshot
+
     finally:
         try:
             await maybe_await(browser.stop())
