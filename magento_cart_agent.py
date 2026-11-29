@@ -449,7 +449,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 async def amain(args: argparse.Namespace) -> int:
-    global CDP_PORT
+    global CDP_PORT, CURRENT_URL
     try:
         urls = read_urls(args.urls)
     except OSError as e:
@@ -503,7 +503,26 @@ async def amain(args: argparse.Namespace) -> int:
             print("Same browser (port match):", "YES" if same else "not conclusive")
         print("Playwright pages after attach:", [p.url for p in handle.context.pages])
 
-        # Stage 6+: CDP cart reader -> tool -> LLM -> prompt -> agent loop -> results
+        # TEMPORARY test for stages 6-7 (remove after checking)
+        shop = await handle.context.new_page()
+        CURRENT_URL = urls[0]
+        await shop.goto(CURRENT_URL, wait_until="domcontentloaded")
+        await shop.bring_to_front()
+        print("Before add:", await verify_cart_json())
+        await asyncio.to_thread(
+            input,
+            "In the browser: accept cookies, add any product to the cart, "
+            "wait until it is added, then press Enter...",
+        )
+        print("After add:", await verify_cart_json())
+
+        other = (
+            await handle.context.new_page()
+        )  # scoping check: other site must NOT see this cart
+        await other.goto("https://example.com", wait_until="domcontentloaded")
+        CURRENT_URL = "https://example.com"
+        print("Other site:", await verify_cart_json())
+
     finally:
         if browser is not None:
             try:
