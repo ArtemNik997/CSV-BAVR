@@ -133,6 +133,8 @@ PLATFORM_ORDER = ["magento", "shopify", "woocommerce", "shopware", "jtl"]
 CF_TITLE_RE = re.compile(r"just a moment|attention required", re.IGNORECASE)
 CF_COOKIES = ("__cf_bm", "cf_clearance")
 
+VERIFY_CALLS = 0
+
 
 def env_bool(name: str, default: bool = False) -> bool:
     val = os.environ.get(name)
@@ -382,6 +384,8 @@ tools = Tools()
     "with 'in_cart', 'summary_count', 'items_count', 'subtotal' and 'skus'."
 )
 async def verify_magento_cart() -> str:
+    global VERIFY_CALLS
+    VERIFY_CALLS += 1
     try:
         return await verify_cart_json()
     except Exception as e:  # never crash the agent run
@@ -632,7 +636,8 @@ async def detect_site(port: int, current_url: str) -> dict:
 
 
 async def run_agent(browser: Browser, llm: str, url: str, args: argparse.Namespace):
-    global CURRENT_URL
+    global CURRENT_URL, VERIFY_CALLS
+    VERIFY_CALLS = 0
     CURRENT_URL = url  # scopes verify_magento_cart to this site
     agent = Agent(
         task=build_task(url), llm=llm, browser=browser, tools=tools, judge=False
@@ -703,6 +708,11 @@ async def amain(args: argparse.Namespace) -> int:
                 CDP_PORT, url, attempts=3
             )  # ground truth, not the agent's word
 
+            site = await detect_site(CDP_PORT, url)
+            platform = site["platform"]
+            if platform == "unknown":  # fall back to what the agent reported
+                platform = (report.get("platform") or "unknown").lower()
+
             print(
                 f"agent: status={result.status} success={result.success} steps={result.steps} "
                 f"time={result.duration_s:.0f}s cost_usd={result.cost_usd}"
@@ -712,6 +722,9 @@ async def amain(args: argparse.Namespace) -> int:
             print("final:", (text[:600] + "...") if len(text) > 600 else text)
             print("report:", report or "(none)")
             print("cart (independent):", json.dumps(cart, ensure_ascii=False))
+            print(f"verify_magento_cart calls: {VERIFY_CALLS}")
+            print("site (script):", json.dumps(site, ensure_ascii=False))
+            print("platform (resolved):", platform)
 
             if args.stop_on_success and cart["in_cart"]:
                 break
