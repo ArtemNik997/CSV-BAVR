@@ -321,6 +321,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 async def amain(args: argparse.Namespace) -> int:
+    global CDP_PORT
     try:
         urls = read_urls(args.urls)
     except OSError as e:
@@ -334,7 +335,31 @@ async def amain(args: argparse.Namespace) -> int:
     for i, url in enumerate(urls, 1):
         print(f"  [{i:02d}] {url}")
 
-    # Stage 4+: launch browser -> CDP bridge -> agent loop -> results
+    try:
+        handle = await launch_browser(args)
+    except (ValueError, OSError) as e:  # bad proxy / cookies / stealth file
+        print(f"ERROR: invalid browser option: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(
+            f"ERROR: cannot start browser: {e}\n"
+            "Hint: run `python -m playwright install chromium` "
+            "or use --channel chrome / msedge.",
+            file=sys.stderr,
+        )
+        return 3
+
+    CDP_PORT = handle.port
+    try:
+        info = await wait_for_cdp(handle.port, timeout=5)
+        print(f"Browser up: {info.get('Browser')}  CDP: http://127.0.0.1:{handle.port}")
+
+        # TEMPORARY (remove in stage 5): keep the browser open to inspect it
+        await asyncio.to_thread(input, "Press Enter to close the browser...")
+
+        # Stage 5+: Browser-Use bridge -> agent loop -> results
+    finally:
+        await handle.close()
     return 0
 
 
