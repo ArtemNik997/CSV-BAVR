@@ -706,6 +706,20 @@ async def process_url(
     agent_says_blocked = (report.get("cloudflare") or "").lower() == "yes"
     blocked = bool(site["cloudflare_challenge"]) or agent_says_blocked
 
+    status = classify(cart, platform, blocked, error)
+    screenshot = None
+    if status == "success":
+        try:
+            screenshot = await take_checkout_screenshot(
+                CDP_PORT, url, args.screenshot_dir, index
+            )
+        except Exception as e:
+            print(f"WARNING: screenshot failed: {type(e).__name__}: {e}")
+        if (
+            screenshot is None
+        ):  # cart is verified, but the checkout form was not reached
+            status = "checkout_not_reached"
+
     return {
         "url": url,
         "platform": platform,
