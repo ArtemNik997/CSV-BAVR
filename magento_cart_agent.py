@@ -570,7 +570,7 @@ async def run_agent(browser: Browser, llm: str, url: str, args: argparse.Namespa
 
 
 async def amain(args: argparse.Namespace) -> int:
-    global CDP_PORT, CURRENT_URL
+    global CDP_PORT
     try:
         urls = read_urls(args.urls)
     except OSError as e:
@@ -583,6 +583,13 @@ async def amain(args: argparse.Namespace) -> int:
     print(f"Loaded {len(urls)} URL(s) from {args.urls}")
     for i, url in enumerate(urls, 1):
         print(f"  [{i:02d}] {url}")
+
+    try:
+        llm = build_llm(args)
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+    print(f"LLM: {llm}")
 
     try:
         handle = await launch_browser(args)
@@ -599,51 +606,51 @@ async def amain(args: argparse.Namespace) -> int:
         )
         return 3
 
-    try:
-        llm = build_llm(args)
-    except ValueError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 2
-    print(f"LLM: {llm}")
-
     CDP_PORT = handle.port
-    browser: Browser | None = None
+    browser = make_browser(handle.port)
     try:
         info = await wait_for_cdp(handle.port, timeout=5)
         print(f"Browser up: {info.get('Browser')}  CDP: http://127.0.0.1:{handle.port}")
 
-        # --- bridge diagnostics (informational) ---
-        print("Playwright pages before attach:", [p.url for p in handle.context.pages])
-        browser = make_browser(handle.port)
-        env = await maybe_await(browser.start())
-        print("Browser-Use attached.")
-        if isinstance(env, dict):
-            same = False
-            for (
-                key,
-                val,
-            ) in env.items():  # print only endpoint-like values, never secrets
-                if isinstance(val, str) and (
-                    "127.0.0.1" in val or val.startswith("ws")
-                ):
-                    print(f"  {key} = {val}")
-                    same = same or f":{handle.port}" in val
-            print("Same browser (port match):", "YES" if same else "not conclusive")
-        print("Playwright pages after attach:", [p.url for p in handle.context.pages])
-
-        # Stage 9+: prompt -> agent loop -> results
-
-    finally:
-        if browser is not None:
+        for i, url in enumerate(urls, 1):
+            print(f"\n=== [{i}/{len(urls)}] {url} ===")
             try:
-                await maybe_await(browser.stop())
+                result = await run_agent(browser, llm, url, args)
             except Exception as e:
-                print(f"WARNING: browser.stop() failed: {e}", file=sys.stderr)
-            try:  # stop() must not kill OUR browser: it is closed only by handle.close()
-                await wait_for_cdp(handle.port, timeout=3)
-                print("Shared browser still alive after Browser-Use stop: OK")
-            except RuntimeError:
-                print("WARNING: shared browser is gone after stop()", file=sys.stderr)
+                print(f"AGENT FAILED: {type(e).__name__}: {e}")
+                continue
+
+            text = result.final_result() or (
+                str(result.partial) if result.partial else ""
+            )
+            report = parse_report(text)
+            cart = await read_cart(
+                CDP_PORT, url, attempts=3
+            )  # ground truth, not the agent's word
+
+            print(
+                f"agent: status={result.status} success={result.success} steps={result.steps} "
+                f"time={result.duration_s:.0f}s cost_usd={result.cost_usd}"
+            )
+            if result.error:
+                print("agent error:", result.error)
+            print("final:", (text[:600] + "...") if len(text) > 600 else text)
+            print("report:", report or "(none)")
+            print("cart (independent):", json.dumps(cart, ensure_ascii=False))
+
+            if args.stop_on_success and cart["in_cart"]:
+                break
+        # Stages 10-12: platform/Cloudflare detection, statuses, results JSON, screenshot
+    finally:
+        try:
+            await maybe_await(browser.stop())
+        except Exception as e:
+            print(f"WARNING: browser.stop() failed: {e}", file=sys.stderr)
+        try:  # stop() must not kill OUR browser: only handle.close() does
+            await wait_for_cdp(handle.port, timeout=3)
+            print("Shared browser still alive after Browser-Use stop: OK")
+        except RuntimeError:
+            print("WARNING: shared browser is gone after stop()", file=sys.stderr)
         await handle.close()
     return 0
 
