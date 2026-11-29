@@ -136,6 +136,9 @@ CF_COOKIES = ("__cf_bm", "cf_clearance")
 
 VERIFY_CALLS = 0
 
+CHECKOUT_RE = re.compile(r"checkout|onepage|kasse|cassa", re.IGNORECASE)
+CART_RE = re.compile(r"/cart(/|$|\?)|warenkorb", re.IGNORECASE)
+
 
 def env_bool(name: str, default: bool = False) -> bool:
     val = os.environ.get(name)
@@ -758,6 +761,43 @@ def print_record(rec: dict) -> None:
             else rec["final_result"]
         ),
     )
+
+
+def safe_domain(url: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", _host(url) or "site")
+
+
+async def take_checkout_screenshot(
+    port: int, current_url: str, out_dir: str, index: int
+) -> str | None:
+    """Screenshot the checkout tab of the CURRENT site. Returns the file path or None."""
+    async with async_playwright() as p:
+        browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        try:
+            candidates = [
+                pg
+                for ctx in browser.contexts
+                for pg in ctx.pages
+                if CHECKOUT_RE.search(pg.url)
+                and not CART_RE.search(pg.url)
+                and host_matches(pg.url, current_url)
+            ]
+            if not candidates:
+                return None
+            page = candidates[-1]  # most recently opened checkout tab
+            await page.bring_to_front()
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=5000)
+            except Exception:
+                pass
+            Path(out_dir).mkdir(parents=True, exist_ok=True)
+            path = Path(out_dir) / f"{index:02d}_{safe_domain(current_url)}.png"
+            await page.screenshot(
+                path=str(path)
+            )  # viewport: the agent scrolled the form into view
+            return path.as_posix()
+        finally:
+            await browser.close()  # disconnect only
 
 
 async def amain(args: argparse.Namespace) -> int:
