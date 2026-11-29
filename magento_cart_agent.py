@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
+import shutil
+import socket
 import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from dotenv import load_dotenv
+from playwright.async_api import BrowserContext, Playwright, async_playwright
 
 CURRENT_URL: str = ""  # site the agent is working on right now (scopes the cart read)
 CDP_PORT: int = 0  # port of our own Chromium, set after launch (stage 4)
