@@ -135,6 +135,29 @@ def load_cookies(path: str) -> list[dict]:
     return out
 
 
+async def wait_for_cdp(port: int, timeout: float = 30.0) -> dict:
+    """Poll /json/version until Chromium answers. Returns the parsed JSON."""
+    url = f"http://127.0.0.1:{port}/json/version"
+    # ignore system/env proxy settings: this is a local address
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def probe() -> dict:
+        with opener.open(url, timeout=2) as r:
+            return json.load(r)
+
+    deadline = time.monotonic() + timeout
+    last: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            return await asyncio.to_thread(probe)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            last = e
+            await asyncio.sleep(0.5)
+    raise RuntimeError(
+        f"CDP on port {port} did not answer within {timeout:.0f}s: {last}"
+    )
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--env-file", default=os.environ.get("MAGENTO_ENV_FILE", ".env"))
