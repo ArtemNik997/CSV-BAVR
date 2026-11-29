@@ -21,6 +21,15 @@ from playwright.async_api import BrowserContext, Playwright, async_playwright
 CURRENT_URL: str = ""  # site the agent is working on right now (scopes the cart read)
 CDP_PORT: int = 0  # port of our own Chromium, set after launch (stage 4)
 
+STEALTH_JS = """
+Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+Object.defineProperty(navigator, 'languages', {get: () => ['de-DE', 'de', 'en-US', 'en']});
+Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+window.chrome = window.chrome || {runtime: {}};
+"""
+
+_SAMESITE = {"strict": "Strict", "lax": "Lax", "none": "None", "no_restriction": "None"}
+
 
 def env_bool(name: str, default: bool = False) -> bool:
     val = os.environ.get(name)
@@ -71,6 +80,26 @@ def host_matches(page_url: str, current_url: str) -> bool:
     if not page or not cur:  # about:blank, chrome://, empty
         return False
     return page == cur or page.endswith("." + cur) or cur.endswith("." + page)
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def parse_proxy(proxy: str) -> dict:
+    """scheme://[user:pass@]host[:port] -> Playwright proxy dict."""
+    u = urlparse(proxy)
+    if not u.scheme or not u.hostname:
+        raise ValueError("proxy must look like scheme://[user:pass@]host[:port]")
+    server = f"{u.scheme}://{u.hostname}" + (f":{u.port}" if u.port else "")
+    cfg = {"server": server}
+    if u.username:
+        cfg["username"] = unquote(u.username)
+    if u.password:
+        cfg["password"] = unquote(u.password)
+    return cfg
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
