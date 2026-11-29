@@ -13,6 +13,43 @@ CURRENT_URL: str = ""
 CDP_PORT: int = 0
 
 
+def normalize_url(url: str) -> str:
+    return url if "://" in url else "https://" + url
+
+
+def read_urls(path: str) -> list[str]:
+    """One URL per line; skip blanks and '#' comments; keep order, drop duplicates."""
+    text = Path(path).read_text(encoding="utf-8-sig")  # utf-8-sig tolerates a BOM
+    urls: list[str] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        url = normalize_url(line)
+        if url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def _host(url: str) -> str:
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return ""
+    host = host.lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def host_matches(page_url: str, current_url: str) -> bool:
+    """True if page belongs to the current site (www. and subdomains allowed)."""
+    page, cur = _host(page_url), _host(current_url)
+    if not page or not cur:  # about:blank, chrome://, empty
+        return False
+    return page == cur or page.endswith("." + cur) or cur.endswith("." + page)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--env-file", default=os.environ.get("MAGENTO_ENV_FILE", ".env"))
