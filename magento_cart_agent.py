@@ -13,6 +13,20 @@ CURRENT_URL: str = ""
 CDP_PORT: int = 0
 
 
+def env_bool(name: str, default: bool = False) -> bool:
+    val = os.environ.get(name)
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
 def normalize_url(url: str) -> str:
     return url if "://" in url else "https://" + url
 
