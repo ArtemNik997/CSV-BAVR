@@ -9,11 +9,13 @@ import socket
 import sys
 import tempfile
 import time
+import inspect
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+from browser_use import Browser
 
 from dotenv import load_dotenv
 from playwright.async_api import BrowserContext, Playwright, async_playwright
@@ -178,6 +180,16 @@ class BrowserHandle:
             shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
 
+async def maybe_await(value):
+    """Browser-Use 1.0 methods may be sync or async; accept both."""
+    return await value if inspect.isawaitable(value) else value
+
+
+def make_browser(port: int) -> Browser:
+    # keep_alive=True: one browser shared by many sequential agents
+    return Browser(cdp_url=f"http://127.0.0.1:{port}", keep_alive=True)
+
+
 async def launch_browser(args: argparse.Namespace) -> BrowserHandle:
     # 1) Validate everything cheap BEFORE starting a browser (fail fast)
     proxy_cfg = parse_proxy(args.proxy) if args.proxy else None
@@ -337,28 +349,56 @@ async def amain(args: argparse.Namespace) -> int:
 
     try:
         handle = await launch_browser(args)
-    except (ValueError, OSError) as e:  # bad proxy / cookies / stealth file
+    except (ValueError, OSError) as e:
         print(f"ERROR: invalid browser option: {e}", file=sys.stderr)
         return 2
     except Exception as e:
         print(
             f"ERROR: cannot start browser: {e}\n"
             "Hint: run `python -m playwright install chromium` "
+            "(for --headless also `chromium-headless-shell`) "
             "or use --channel chrome / msedge.",
             file=sys.stderr,
         )
         return 3
 
     CDP_PORT = handle.port
+    browser: Browser | None = None
     try:
         info = await wait_for_cdp(handle.port, timeout=5)
         print(f"Browser up: {info.get('Browser')}  CDP: http://127.0.0.1:{handle.port}")
 
-        # TEMPORARY (remove in stage 5): keep the browser open to inspect it
-        await asyncio.to_thread(input, "Press Enter to close the browser...")
+        # --- bridge diagnostics (informational) ---
+        print("Playwright pages before attach:", [p.url for p in handle.context.pages])
+        browser = make_browser(handle.port)
+        env = await maybe_await(browser.start())
+        print("Browser-Use attached.")
+        if isinstance(env, dict):
+            same = False
+            for (
+                key,
+                val,
+            ) in env.items():  # print only endpoint-like values, never secrets
+                if isinstance(val, str) and (
+                    "127.0.0.1" in val or val.startswith("ws")
+                ):
+                    print(f"  {key} = {val}")
+                    same = same or f":{handle.port}" in val
+            print("Same browser (port match):", "YES" if same else "not conclusive")
+        print("Playwright pages after attach:", [p.url for p in handle.context.pages])
 
-        # Stage 5+: Browser-Use bridge -> agent loop -> results
+        # Stage 6+: CDP cart reader -> tool -> LLM -> prompt -> agent loop -> results
     finally:
+        if browser is not None:
+            try:
+                await maybe_await(browser.stop())
+            except Exception as e:
+                print(f"WARNING: browser.stop() failed: {e}", file=sys.stderr)
+            try:  # stop() must not kill OUR browser: it is closed only by handle.close()
+                await wait_for_cdp(handle.port, timeout=3)
+                print("Shared browser still alive after Browser-Use stop: OK")
+            except RuntimeError:
+                print("WARNING: shared browser is gone after stop()", file=sys.stderr)
         await handle.close()
     return 0
 
