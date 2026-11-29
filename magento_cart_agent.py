@@ -103,7 +103,7 @@ Work through the steps below in order. Look at what is really on the screen; do 
    - DO NOT fill in the form. Scroll it into view, leave the browser on that page, then finish.
 
 When you finish, your final answer must end with exactly one line in this format:
-REPORT: platform=<name>; cloudflare=<yes|no>; page_type=<type>; in_cart=<yes|no>; checkout_form=<yes|no>
+REPORT: platform=<name>; cloudflare=<blocked|no>; page_type=<type>; in_cart=<yes|no>; checkout_form=<yes|no>
 """
 
 REPORT_RE = re.compile(r"REPORT:\s*(.+)", re.IGNORECASE)
@@ -294,7 +294,9 @@ async def maybe_await(value):
 
 def make_browser(port: int) -> Browser:
     # keep_alive=True: one browser shared by many sequential agents
-    return Browser(cdp_url=f"http://127.0.0.1:{port}", keep_alive=True)
+    return Browser(
+        cdp_url=f"http://127.0.0.1:{port}", keep_alive=True, captcha_solver=False
+    )
 
 
 def normalize_cart(raw: dict | None) -> dict:
@@ -703,7 +705,7 @@ async def process_url(
     platform = site["platform"]
     if platform == "unknown":
         platform = (report.get("platform") or "unknown").lower()
-    agent_says_blocked = (report.get("cloudflare") or "").lower() == "yes"
+    agent_says_blocked = (report.get("cloudflare") or "").lower() == "blocked"
     blocked = bool(site["cloudflare_challenge"]) or agent_says_blocked
 
     status = classify(cart, platform, blocked, error)
