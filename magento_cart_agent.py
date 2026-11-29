@@ -178,6 +178,63 @@ class BrowserHandle:
             shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
 
+async def launch_browser(args: argparse.Namespace) -> BrowserHandle:
+    # 1) Validate everything cheap BEFORE starting a browser (fail fast)
+    proxy_cfg = parse_proxy(args.proxy) if args.proxy else None
+    cookies = load_cookies(args.cookies) if args.cookies else None
+    stealth = (
+        Path(args.stealth_js).read_text(encoding="utf-8")
+        if args.stealth_js
+        else STEALTH_JS
+    )
+
+    port = args.cdp_port or find_free_port()
+    tmp_dir: str | None = None
+    profile = args.profile_dir
+    if profile:
+        Path(profile).mkdir(parents=True, exist_ok=True)
+    else:  # launch_persistent_context REQUIRES a user_data_dir
+        tmp_dir = tempfile.mkdtemp(prefix="mca_profile_")
+        profile = tmp_dir
+
+    kwargs: dict = dict(
+        headless=args.headless,
+        args=[
+            f"--remote-debugging-port={port}",
+            "--remote-allow-origins=*",
+            "--disable-blink-features=AutomationControlled",
+        ],
+        ignore_default_args=["--enable-automation"],
+        viewport={"width": 1366, "height": 768},
+        locale="de-DE",
+    )
+    if args.channel:
+        kwargs["channel"] = args.channel
+    if args.executable_path:
+        kwargs["executable_path"] = args.executable_path
+    if proxy_cfg:
+        kwargs["proxy"] = proxy_cfg
+    if args.user_agent:
+        kwargs["user_agent"] = args.user_agent
+
+    pw = await async_playwright().start()
+    context = None
+    try:
+        context = await pw.chromium.launch_persistent_context(profile, **kwargs)
+        await context.add_init_script(stealth)
+        if cookies:
+            await context.add_cookies(cookies)
+        await wait_for_cdp(port)
+    except BaseException:
+        if context is not None:
+            await context.close()
+        await pw.stop()
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    return BrowserHandle(pw, context, port, tmp_dir)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--env-file", default=os.environ.get("MAGENTO_ENV_FILE", ".env"))
