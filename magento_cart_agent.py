@@ -288,6 +288,24 @@ async def verify_cart_json() -> str:
     return json.dumps(await read_cart(CDP_PORT, CURRENT_URL), ensure_ascii=False)
 
 
+tools = Tools()
+
+
+@tools.action(
+    "Verify the Magento shopping cart. Reads the 'mage-cache-storage' key from the "
+    "page's localStorage and reports whether an item is actually in the cart. Call this "
+    "after clicking 'Add to Cart' to confirm the item landed in the cart. Returns JSON "
+    "with 'in_cart', 'summary_count', 'items_count', 'subtotal' and 'skus'."
+)
+async def verify_magento_cart() -> str:
+    try:
+        return await verify_cart_json()
+    except Exception as e:  # never crash the agent run
+        return json.dumps(
+            {**EMPTY_CART, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+        )
+
+
 async def launch_browser(args: argparse.Namespace) -> BrowserHandle:
     # 1) Validate everything cheap BEFORE starting a browser (fail fast)
     proxy_cfg = parse_proxy(args.proxy) if args.proxy else None
