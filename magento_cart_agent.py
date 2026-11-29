@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -646,6 +647,116 @@ async def run_agent(browser: Browser, llm: str, url: str, args: argparse.Namespa
     return await asyncio.wait_for(
         agent.run(max_steps=args.max_steps, timeout=args.timeout),
         timeout=args.timeout + 120,
+    )
+
+
+def classify(cart: dict, platform: str, blocked: bool, error: str | None) -> str:
+    """Status comes from independent evidence, never from the agent's own verdict."""
+    if cart.get("in_cart"):
+        return "success"  # ground truth: item is in the cart
+    if blocked:
+        return "cloudflare_blocked"
+    if platform not in ("magento", "unknown"):
+        return "not_magento"  # platform mismatch, not a failed add
+    if error:
+        return "agent_error"
+    return "cart_not_verified"
+
+
+async def process_url(
+    browser: Browser, llm: str, url: str, args: argparse.Namespace
+) -> dict:
+    result, error = None, None
+    try:
+        result = await run_agent(browser, llm, url, args)
+    except asyncio.TimeoutError:
+        error = "agent exceeded the outer safety timeout"
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+
+    text = ""
+    if result is not None:
+        text = result.final_result() or (str(result.partial) if result.partial else "")
+        if result.error:
+            error = result.error
+    report = parse_report(text)
+
+    try:
+        cart = await read_cart(CDP_PORT, url, attempts=3)
+    except Exception as e:
+        cart = {**EMPTY_CART, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+    try:
+        site = await detect_site(CDP_PORT, url)
+    except Exception as e:
+        site = {
+            "platform": "unknown",
+            "platform_signals": [],
+            "cloudflare_markers": [],
+            "cloudflare_challenge": False,
+            "pages_checked": 0,
+            "error": f"{type(e).__name__}: {str(e)[:200]}",
+        }
+
+    platform = site["platform"]
+    if platform == "unknown":
+        platform = (report.get("platform") or "unknown").lower()
+    agent_says_blocked = (report.get("cloudflare") or "").lower() == "yes"
+    blocked = bool(site["cloudflare_challenge"]) or agent_says_blocked
+
+    return {
+        "url": url,
+        "platform": platform,
+        "cloudflare": bool(site["cloudflare_markers"]) or agent_says_blocked,
+        "cloudflare_markers": site["cloudflare_markers"],
+        "status": classify(cart, platform, blocked, error),
+        "agent_success": result.success if result is not None else None,
+        "agent_status": result.status if result is not None else None,
+        "error": error,
+        "final_result": text,
+        "cart": cart,
+        "screenshot": None,  # filled in stage 12
+        "verify_calls": VERIFY_CALLS,
+        "steps": result.steps if result is not None else None,
+        "duration_s": round(result.duration_s, 1) if result is not None else None,
+        "cost_usd": result.cost_usd if result is not None else None,
+    }
+
+
+def write_results(path: str, llm: str, records: list[dict]) -> None:
+    """Rewrite the file after every URL so a crash never loses finished work."""
+    payload = {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "llm": llm,
+        "results": records,
+    }
+    tmp = Path(path).with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def print_record(rec: dict) -> None:
+    cart = rec["cart"]
+    print(
+        f"status={rec['status']}  platform={rec['platform']}  cloudflare={rec['cloudflare']} "
+        f"{rec['cloudflare_markers'] or ''}"
+    )
+    print(
+        f"agent: status={rec['agent_status']} success={rec['agent_success']} steps={rec['steps']} "
+        f"time={rec['duration_s']}s cost_usd={rec['cost_usd']}  verify calls={rec['verify_calls']}"
+    )
+    print(
+        f"cart: in_cart={cart.get('in_cart')} count={cart.get('summary_count')} "
+        f"subtotal={cart.get('subtotal')} skus={cart.get('skus')}"
+    )
+    if rec["error"]:
+        print("error:", rec["error"])
+    print(
+        "final:",
+        (
+            (rec["final_result"][:400] + "...")
+            if len(rec["final_result"]) > 400
+            else rec["final_result"]
+        ),
     )
 
 
