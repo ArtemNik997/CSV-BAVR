@@ -107,6 +107,32 @@ REPORT: platform=<name>; cloudflare=<yes|no>; page_type=<type>; in_cart=<yes|no>
 
 REPORT_RE = re.compile(r"REPORT:\s*(.+)", re.IGNORECASE)
 
+DETECT_JS = r"""
+(() => {
+  const html = document.documentElement ? document.documentElement.outerHTML : '';
+  const text = document.body ? document.body.innerText.slice(0, 5000) : '';
+  let mage = false;
+  try { mage = localStorage.getItem('mage-cache-storage') !== null; } catch (e) {}
+  return {
+    title: document.title || '',
+    magento: mage || /\/static\/version\d+\//.test(html) || /Magento_[A-Z]/.test(html)
+             || /name="form_key"/.test(html),
+    shopify: !!window.Shopify || /cdn\.shopify\.com|Powered by Shopify/i.test(html),
+    woocommerce: /\/wp-content\//.test(html) && /woocommerce/i.test(html),
+    shopware: !!window.shopware || /\/bundles\/storefront\//.test(html),
+    jtl: /jtl-/i.test(html),
+    cf_challenge: !!document.querySelector(
+      '#challenge-form, #challenge-running, #cf-challenge-running, '
+      + '.cf-browser-verification, iframe[src*="challenges.cloudflare.com"]'),
+    cf_text: /checking your browser|cloudflare ray id|performance & security by cloudflare/i.test(text),
+  };
+})()
+"""
+
+PLATFORM_ORDER = ["magento", "shopify", "woocommerce", "shopware", "jtl"]
+CF_TITLE_RE = re.compile(r"just a moment|attention required", re.IGNORECASE)
+CF_COOKIES = ("__cf_bm", "cf_clearance")
+
 
 def env_bool(name: str, default: bool = False) -> bool:
     val = os.environ.get(name)
@@ -554,6 +580,55 @@ def parse_report(text: str | None) -> dict:
         if sep:
             out[key.strip().lower()] = val.strip()
     return out
+
+
+async def detect_site(port: int, current_url: str) -> dict:
+    """Inspect tabs of the current host over CDP: shop platform + Cloudflare markers."""
+    platforms: set[str] = set()
+    markers: set[str] = set()
+    hard = False
+    pages_checked = 0
+    async with async_playwright() as p:
+        browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        try:
+            for ctx in browser.contexts:
+                try:
+                    for c in await ctx.cookies():
+                        domain = (c.get("domain") or "").lstrip(".")
+                        if c.get("name") in CF_COOKIES and host_matches(
+                            "https://" + domain, current_url
+                        ):
+                            markers.add(f"cookie:{c['name']}")
+                except Exception:
+                    pass
+                for page in ctx.pages:
+                    if not host_matches(page.url, current_url):
+                        continue
+                    pages_checked += 1
+                    try:
+                        info = await page.evaluate(DETECT_JS)
+                    except Exception:
+                        continue
+                    platforms.update(n for n in PLATFORM_ORDER if info.get(n))
+                    if CF_TITLE_RE.search(info.get("title", "")):
+                        markers.add(f"title:{info['title'][:60]}")
+                        hard = True
+                    if info.get("cf_challenge"):
+                        markers.add("dom:challenge-element")
+                        hard = True
+                    if info.get("cf_text"):
+                        markers.add("text:cloudflare-page")
+                        hard = True
+        finally:
+            await browser.close()  # disconnect only
+    platform = next((n for n in PLATFORM_ORDER if n in platforms), "unknown")
+    return {
+        "platform": platform,
+        "platform_signals": sorted(platforms),
+        "cloudflare_markers": sorted(markers),
+        "cloudflare_challenge": hard,
+        "pages_checked": pages_checked,
+    }
 
 
 async def run_agent(browser: Browser, llm: str, url: str, args: argparse.Namespace):
