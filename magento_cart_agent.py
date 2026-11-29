@@ -158,6 +158,26 @@ async def wait_for_cdp(port: int, timeout: float = 30.0) -> dict:
     )
 
 
+@dataclass
+class BrowserHandle:
+    playwright: Playwright
+    context: BrowserContext
+    port: int
+    tmp_dir: str | None
+
+    async def close(self) -> None:
+        try:
+            await self.context.close()
+        except Exception:
+            pass
+        try:
+            await self.playwright.stop()
+        except Exception:
+            pass
+        if self.tmp_dir:  # may be briefly locked on Windows; ignore
+            shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--env-file", default=os.environ.get("MAGENTO_ENV_FILE", ".env"))
