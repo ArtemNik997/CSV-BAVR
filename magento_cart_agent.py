@@ -9,8 +9,8 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
-CURRENT_URL: str = ""
-CDP_PORT: int = 0
+CURRENT_URL: str = ""  # site the agent is working on right now (scopes the cart read)
+CDP_PORT: int = 0  # port of our own Chromium, set after launch (stage 4)
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -165,3 +165,15 @@ async def amain(args: argparse.Namespace) -> int:
 
     # Stage 4+: launch browser -> CDP bridge -> agent loop -> results
     return 0
+
+
+def main() -> None:
+    args = parse_args()
+    try:
+        sys.exit(asyncio.run(amain(args)))
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()
