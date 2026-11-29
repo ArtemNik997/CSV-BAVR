@@ -102,6 +102,39 @@ def parse_proxy(proxy: str) -> dict:
     return cfg
 
 
+def load_cookies(path: str) -> list[dict]:
+    """Read a cookies JSON file and make it acceptable for context.add_cookies()."""
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if isinstance(data, dict) and "cookies" in data:  # Playwright storage_state format
+        data = data["cookies"]
+    if not isinstance(data, list):
+        raise ValueError("cookies file must contain a JSON list")
+    out = []
+    for c in data:
+        if (
+            not isinstance(c, dict)
+            or "name" not in c
+            or "value" not in c
+            or not ("domain" in c or "url" in c)
+        ):
+            name = c.get("name") if isinstance(c, dict) else "?"
+            raise ValueError(
+                f"bad cookie entry (name={name!r}): need name, value, domain/url"
+            )
+        c = dict(c)
+        same_site = c.pop(
+            "sameSite", None
+        )  # browser-extension exports use other spellings
+        if isinstance(same_site, str) and same_site.lower() in _SAMESITE:
+            c["sameSite"] = _SAMESITE[same_site.lower()]
+        if "expires" not in c and "expirationDate" in c:
+            c["expires"] = c["expirationDate"]
+        for key in ("expirationDate", "hostOnly", "session", "storeId", "id"):
+            c.pop(key, None)
+        out.append(c)
+    return out
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--env-file", default=os.environ.get("MAGENTO_ENV_FILE", ".env"))
