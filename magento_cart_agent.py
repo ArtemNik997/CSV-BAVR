@@ -139,6 +139,20 @@ VERIFY_CALLS = 0
 CHECKOUT_RE = re.compile(r"checkout|onepage|kasse|cassa", re.IGNORECASE)
 CART_RE = re.compile(r"/cart(/|$|\?)|warenkorb", re.IGNORECASE)
 
+CF_403_HOSTS: set[str] = set()
+
+
+def _on_response(resp) -> None:
+    try:
+        if (
+            resp.status == 403
+            and resp.request.resource_type == "document"
+            and resp.headers.get("server", "").lower().startswith("cloudflare")
+        ):
+            CF_403_HOSTS.add(_host(resp.url))
+    except Exception:
+        pass
+
 
 def env_bool(name: str, default: bool = False) -> bool:
     val = os.environ.get(name)
@@ -444,6 +458,7 @@ async def launch_browser(args: argparse.Namespace) -> BrowserHandle:
     try:
         context = await pw.chromium.launch_persistent_context(profile, **kwargs)
         await context.add_init_script(stealth)
+        context.on("response", _on_response)
         if cookies:
             await context.add_cookies(cookies)
         await wait_for_cdp(port)
@@ -631,6 +646,11 @@ async def detect_site(port: int, current_url: str) -> dict:
                         hard = True
         finally:
             await browser.close()  # disconnect only
+
+    if any(host_matches("https://" + h, current_url) for h in CF_403_HOSTS):
+        markers.add("http:403-server-cloudflare")
+        hard = True
+
     platform = next((n for n in PLATFORM_ORDER if n in platforms), "unknown")
     return {
         "platform": platform,
