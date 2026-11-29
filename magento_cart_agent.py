@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import sys
+import re
 import tempfile
 import time
 import inspect
@@ -48,6 +49,63 @@ EMPTY_CART = {
     "subtotal": None,
     "skus": [],
 }
+
+PROVIDERS = {
+    "deepseek": ("DEEPSEEK_API_KEY", "deepseek", "deepseek-flash"),
+    "openai": ("OPENAI_API_KEY", "openai", None),
+    "anthropic": ("ANTHROPIC_API_KEY", "anthropic", None),
+    "google": ("GOOGLE_API_KEY", "google-gla", None),
+}
+
+TASK_TEMPLATE = """
+You control a real Chromium browser that is already open. Start URL: {url}
+
+Work through the steps below in order. Look at what is really on the screen; do not assume.
+
+1. DETECT AND INSPECT
+   - Open the start URL.
+   - Determine the shop platform: Magento, Shopify, WooCommerce, Shopware, JTL, or other/unknown.
+     Hints: Magento -> /static/version..., /media/, form_key, /checkout/cart/, Magento themes;
+     Shopify -> window.Shopify, /cart.js, "Powered by Shopify"; WooCommerce -> /wp-content/, /wp-json/;
+     Shopware -> window.shopware; JTL -> "jtl-" artifacts in the HTML.
+   - Check whether Cloudflare blocks you: page title "Just a moment..." or "Attention Required",
+     a challenge or CAPTCHA interstitial, or an HTTP 403 page from Cloudflare. A Cloudflare cookie
+     alone on a page that loads normally is NOT a block.
+     If you are blocked: do NOT try to bypass it and do NOT retry; finish immediately and report
+     "blocked by Cloudflare".
+   - Determine what kind of page you landed on: homepage, category/listing, product page, search,
+     CMS page, cart, or error page.
+
+2. OVERLAYS
+   - Dismiss everything that covers the page: cookie banners, consent managers (Usercentrics,
+     CookieFirst, eRecht24), newsletter popups, age or region gates, chat widgets.
+     Prefer "Accept all" / "Alle akzeptieren" / "Alles akzeptieren". Any dismissal method is fine.
+   - Check again after EVERY navigation: overlays often come back.
+   - A hard CAPTCHA or a login wall is a blocker: report it and finish.
+
+3. ADD TO CART
+   - On a product page click "Add to Cart" (German shops: "In den Warenkorb").
+   - From a homepage or listing, open a product first.
+   - Select required options (size, colour, variant) before adding.
+
+4. VERIFY
+   - Call the registered tool verify_magento_cart. It is a TOOL / FUNCTION CALL, not Python code:
+     never write verify_magento_cart() inside a Python cell.
+   - Continue only after it returns in_cart: true.
+   - If the platform is not Magento, it will legitimately return in_cart: false (there is no
+     mage-cache-storage). Then report the platform and finish. Do not invent a Magento cart.
+
+5. CHECKOUT
+   - Open the cart, click "Proceed to Checkout" / "Zur Kasse" / "Checkout" / "Kasse".
+   - Reach the step that shows the delivery / shipping address form
+     (email, name, street, ZIP, city, country, phone).
+   - DO NOT fill in the form. Scroll it into view, leave the browser on that page, then finish.
+
+When you finish, your final answer must end with exactly one line in this format:
+REPORT: platform=<name>; cloudflare=<yes|no>; page_type=<type>; in_cart=<yes|no>; checkout_form=<yes|no>
+"""
+
+REPORT_RE = re.compile(r"REPORT:\s*(.+)", re.IGNORECASE)
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -448,6 +506,37 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def build_llm(args: argparse.Namespace) -> str:
+    """Return a pydantic-ai model string such as 'deepseek:deepseek-flash'. Never logs the key."""
+    provider = args.llm
+    if provider == "auto":
+        if args.api_key:
+            provider = "deepseek"
+        else:
+            provider = next(
+                (
+                    name
+                    for name, (env, _, _) in PROVIDERS.items()
+                    if os.environ.get(env)
+                ),
+                None,
+            )
+            if provider is None:
+                raise ValueError(
+                    "no LLM API key found: set DEEPSEEK_API_KEY in .env "
+                    "(or pass --api-key)"
+                )
+    env_var, prefix, default_model = PROVIDERS[provider]
+    if args.api_key:
+        os.environ[env_var] = args.api_key  # process-local only
+    if not os.environ.get(env_var):
+        raise ValueError(f"{env_var} is not set (put it in .env or pass --api-key)")
+    model = args.model or default_model
+    if not model:
+        raise ValueError(f"--model is required for provider '{provider}'")
+    return model if ":" in model else f"{prefix}:{model}"
+
+
 async def amain(args: argparse.Namespace) -> int:
     global CDP_PORT, CURRENT_URL
     try:
@@ -478,6 +567,13 @@ async def amain(args: argparse.Namespace) -> int:
         )
         return 3
 
+    try:
+        llm = build_llm(args)
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+    print(f"LLM: {llm}")
+
     CDP_PORT = handle.port
     browser: Browser | None = None
     try:
@@ -503,25 +599,7 @@ async def amain(args: argparse.Namespace) -> int:
             print("Same browser (port match):", "YES" if same else "not conclusive")
         print("Playwright pages after attach:", [p.url for p in handle.context.pages])
 
-        # TEMPORARY test for stages 6-7 (remove after checking)
-        shop = await handle.context.new_page()
-        CURRENT_URL = urls[0]
-        await shop.goto(CURRENT_URL, wait_until="domcontentloaded")
-        await shop.bring_to_front()
-        print("Before add:", await verify_cart_json())
-        await asyncio.to_thread(
-            input,
-            "In the browser: accept cookies, add any product to the cart, "
-            "wait until it is added, then press Enter...",
-        )
-        print("After add:", await verify_cart_json())
-
-        other = (
-            await handle.context.new_page()
-        )  # scoping check: other site must NOT see this cart
-        await other.goto("https://example.com", wait_until="domcontentloaded")
-        CURRENT_URL = "https://example.com"
-        print("Other site:", await verify_cart_json())
+        # Stage 9+: prompt -> agent loop -> results
 
     finally:
         if browser is not None:
