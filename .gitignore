@@ -228,3 +228,6 @@ __marimo__/
 videos.db
 videos.db-wal
 videos.db-shm
+checkout_screenshots/
+results.json
+results.tmp

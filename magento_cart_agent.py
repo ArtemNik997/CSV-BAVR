@@ -125,13 +125,16 @@ DETECT_JS = r"""
     cf_challenge: !!document.querySelector(
       '#challenge-form, #challenge-running, #cf-challenge-running, '
       + '.cf-browser-verification, iframe[src*="challenges.cloudflare.com"]'),
-    cf_text: /checking your browser|cloudflare ray id|performance & security by cloudflare/i.test(text),
+    cf_text: /checking your browser|cloudflare ray id|performance & security by cloudflare|sicherheits(ü|ue)berpr(ü|ue)fung|performance und sicherheit von cloudflare|bestätigen sie, dass sie ein mensch sind/i.test(text),
   };
 })()
 """
 
 PLATFORM_ORDER = ["magento", "shopify", "woocommerce", "shopware", "jtl"]
-CF_TITLE_RE = re.compile(r"just a moment|attention required", re.IGNORECASE)
+CF_TITLE_RE = re.compile(
+    r"just a moment|attention required|nur einen moment|un instant|un momento",
+    re.IGNORECASE,
+)
 CF_COOKIES = ("__cf_bm", "cf_clearance")
 
 VERIFY_CALLS = 0
@@ -309,7 +312,8 @@ async def maybe_await(value):
 def make_browser(port: int) -> Browser:
     # keep_alive=True: one browser shared by many sequential agents
     return Browser(
-        cdp_url=f"http://127.0.0.1:{port}", keep_alive=True, captcha_solver=False
+        cdp_url=f"http://127.0.0.1:{port}",
+        keep_alive=True,
     )
 
 
@@ -689,7 +693,7 @@ def classify(cart: dict, platform: str, blocked: bool, error: str | None) -> str
 
 
 async def process_url(
-    browser: Browser, llm: str, url: str, args: argparse.Namespace
+    browser: Browser, llm: str, url: str, args: argparse.Namespace, index: int
 ) -> dict:
     result, error = None, None
     try:
@@ -874,15 +878,16 @@ async def amain(args: argparse.Namespace) -> int:
         return 3
 
     CDP_PORT = handle.port
-    browser = make_browser(handle.port)
+    browser: Browser | None = None
     try:
+        browser = make_browser(handle.port)
         info = await wait_for_cdp(handle.port, timeout=5)
         print(f"Browser up: {info.get('Browser')}  CDP: http://127.0.0.1:{handle.port}")
 
         records: list[dict] = []
         for i, url in enumerate(urls, 1):
             print(f"\n=== [{i}/{len(urls)}] {url} ===")
-            rec = await process_url(browser, llm, url, args)
+            rec = await process_url(browser, llm, url, args, i)
             records.append(rec)
             print_record(rec)
             write_results(args.output, llm, records)
@@ -897,11 +902,12 @@ async def amain(args: argparse.Namespace) -> int:
         # Stage 12: checkout screenshot
 
     finally:
+        if browser is not None:
+            try:
+                await maybe_await(browser.stop())
+            except Exception as e:
+                print(f"WARNING: browser.stop() failed: {e}", file=sys.stderr)
         try:
-            await maybe_await(browser.stop())
-        except Exception as e:
-            print(f"WARNING: browser.stop() failed: {e}", file=sys.stderr)
-        try:  # stop() must not kill OUR browser: only handle.close() does
             await wait_for_cdp(handle.port, timeout=3)
             print("Shared browser still alive after Browser-Use stop: OK")
         except RuntimeError:
