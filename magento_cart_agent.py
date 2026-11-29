@@ -2,22 +2,22 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import os
+import re
 import shutil
 import socket
 import sys
-import re
 import tempfile
 import time
-import inspect
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
-from browser_use import Browser, Tools
 
+from browser_use import Agent, Browser, Tools
 from dotenv import load_dotenv
 from playwright.async_api import BrowserContext, Playwright, async_playwright
 
@@ -535,6 +535,38 @@ def build_llm(args: argparse.Namespace) -> str:
     if not model:
         raise ValueError(f"--model is required for provider '{provider}'")
     return model if ":" in model else f"{prefix}:{model}"
+
+
+def build_task(url: str) -> str:
+    return TASK_TEMPLATE.replace("{url}", url)
+
+
+def parse_report(text: str | None) -> dict:
+    """Parse the agent's final 'REPORT: k=v; k=v' line (last one wins)."""
+    if not text:
+        return {}
+    matches = list(REPORT_RE.finditer(text))
+    if not matches:
+        return {}
+    out = {}
+    for part in matches[-1].group(1).split(";"):
+        key, sep, val = part.partition("=")
+        if sep:
+            out[key.strip().lower()] = val.strip()
+    return out
+
+
+async def run_agent(browser: Browser, llm: str, url: str, args: argparse.Namespace):
+    global CURRENT_URL
+    CURRENT_URL = url  # scopes verify_magento_cart to this site
+    agent = Agent(
+        task=build_task(url), llm=llm, browser=browser, tools=tools, judge=False
+    )
+    # outer wait_for is only a safety net: run() enforces `timeout` itself
+    return await asyncio.wait_for(
+        agent.run(max_steps=args.max_steps, timeout=args.timeout),
+        timeout=args.timeout + 120,
+    )
 
 
 async def amain(args: argparse.Namespace) -> int:
