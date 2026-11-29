@@ -15,7 +15,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
-from browser_use import Browser
+from browser_use import Browser, Tools
 
 from dotenv import load_dotenv
 from playwright.async_api import BrowserContext, Playwright, async_playwright
@@ -31,6 +31,23 @@ window.chrome = window.chrome || {runtime: {}};
 """
 
 _SAMESITE = {"strict": "Strict", "lax": "Lax", "none": "None", "no_restriction": "None"}
+
+CART_JS = """
+(() => {
+  const raw = localStorage.getItem('mage-cache-storage');
+  if (raw == null) return { found: false };
+  const data = JSON.parse(raw);
+  return { found: true, cart: (data && data.cart) ? data.cart : null };
+})()
+"""
+
+EMPTY_CART = {
+    "in_cart": False,
+    "summary_count": 0,
+    "items_count": 0,
+    "subtotal": None,
+    "skus": [],
+}
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -188,6 +205,87 @@ async def maybe_await(value):
 def make_browser(port: int) -> Browser:
     # keep_alive=True: one browser shared by many sequential agents
     return Browser(cdp_url=f"http://127.0.0.1:{port}", keep_alive=True)
+
+
+def normalize_cart(raw: dict | None) -> dict:
+    cart = (raw or {}).get("cart") or {}
+    items = cart.get("items") or []
+    try:
+        summary = int(cart.get("summary_count") or 0)
+    except (TypeError, ValueError):
+        summary = 0
+    try:
+        subtotal = (
+            float(cart["subtotalAmount"])
+            if cart.get("subtotalAmount") is not None
+            else None
+        )
+    except (TypeError, ValueError):
+        subtotal = None
+    skus = [
+        str(it.get("product_sku") or it.get("sku"))
+        for it in items
+        if isinstance(it, dict) and (it.get("product_sku") or it.get("sku"))
+    ]
+    return {
+        "in_cart": summary > 0 or len(items) > 0,
+        "summary_count": summary,
+        "items_count": len(items),
+        "subtotal": subtotal,
+        "skus": skus,
+    }
+
+
+async def read_cart(
+    port: int, current_url: str, attempts: int = 1, delay: float = 1.5
+) -> dict:
+    """Read mage-cache-storage ONLY from tabs of current_url's host (old tabs hold other carts)."""
+    best: dict | None = None
+    found_any, pages_checked, errors = False, 0, []
+    for attempt in range(attempts):
+        async with async_playwright() as p:
+            browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+            try:
+                for ctx in browser.contexts:
+                    for page in ctx.pages:
+                        if not host_matches(page.url, current_url):
+                            continue
+                        pages_checked += 1
+                        try:
+                            raw = await page.evaluate(CART_JS)
+                        except Exception as e:  # tab navigating/closed, or broken JSON
+                            errors.append(f"{type(e).__name__}: {str(e)[:120]}")
+                            continue
+                        if raw.get("found"):
+                            found_any = True
+                            cart = normalize_cart(raw)
+                            if best is None or (
+                                cart["summary_count"],
+                                cart["items_count"],
+                            ) > (best["summary_count"], best["items_count"]):
+                                best = cart
+            finally:
+                await browser.close()  # only DISCONNECTS; never kills the shared browser
+        if best and best["in_cart"]:
+            break
+        if attempt < attempts - 1:
+            await asyncio.sleep(delay)  # cart section is filled by AJAX; give it time
+
+    result = dict(best or EMPTY_CART)
+    result["mage_cache_found"] = found_any
+    result["pages_checked"] = pages_checked
+    if not found_any:
+        result["reason"] = (
+            "no 'mage-cache-storage' on tabs of this host: not a Magento shop, "
+            "no matching tab, or the cart is not loaded yet"
+        )
+    if errors:
+        result["errors"] = errors[:3]
+    return result
+
+
+async def verify_cart_json() -> str:
+    return json.dumps(await read_cart(CDP_PORT, CURRENT_URL), ensure_ascii=False)
 
 
 async def launch_browser(args: argparse.Namespace) -> BrowserHandle:
