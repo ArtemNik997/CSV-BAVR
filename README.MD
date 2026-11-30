@@ -445,6 +445,64 @@ curl "http://localhost:8000/companies/Barolo%20%26%20Champagne%20GbR"
 - Отступы сэндвича уменьшены относительно рекомендации ТЗ (§5 п.4 «Enlarge margins») — на реальных немецких Impressum меньшие отступы дают лучший результат без потери данных.
 - Ключ `DEEPSEEK_API_KEY` читается из окружения и никогда не логируется. Не коммитьте `.env`.
 
+## AI-агент: товар в корзину и форма checkout
+
+Скрипт `magento_cart_agent.py` для каждого URL из файла запускает свой Chromium (с открытым CDP), подключает к нему Browser-Use, и агент (DeepSeek) сам добавляет товар в корзину и доходит до формы адреса доставки. Корзина проверяется независимо (`mage-cache-storage`), определяются Cloudflare и платформы не-Magento, а скриншот формы сохраняется скриптом.
+
+### Подготовка
+
+```
+pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+В `.env` добавьте `DEEPSEEK_API_KEY=sk-...` (файл в Git не коммитится). Для `--headless` дополнительно: `python -m playwright install chromium-headless-shell`.
+
+### Запуск
+
+```
+python magento_cart_agent.py --urls urls.txt
+python magento_cart_agent.py --urls urls.txt --channel chrome
+python magento_cart_agent.py --urls urls.txt --stop-on-success
+```
+
+`urls.txt`: один URL в строке, пустые строки и `#` игнорируются, домен без схемы получает `https://`. Если Chromium Playwright не скачан, используйте `--channel chrome` или `--channel msedge`.
+
+| Опция                                                  | Значение                                                                                                                           |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `--urls`, `--output`, `--screenshot-dir`               | входной файл (`urls.txt`), результаты (`results.json`), папка скриншотов (`checkout_screenshots`)                                  |
+| `--llm`, `--model`, `--api-key`                        | провайдер (`auto` / `deepseek` / `openai` / `anthropic` / `google`), модель (для DeepSeek `deepseek-flash`), ключ (лучше в `.env`) |
+| `--cdp-port`, `--profile-dir`                          | порт CDP (0 — свободный), профиль браузера (по умолчанию временный)                                                                |
+| `--channel`, `--executable-path`, `--headless`         | установленный Chrome/Edge, свой браузер, режим без окна                                                                            |
+| `--proxy`, `--user-agent`, `--cookies`, `--stealth-js` | `scheme://[user:pass@]host[:port]`, UA, JSON с cookies, свой stealth-скрипт                                                        |
+| `--max-steps`, `--timeout`                             | шагов агента (40) и секунд на один URL (600)                                                                                       |
+| `--stop-on-success`                                    | остановиться после первой подтверждённой корзины                                                                                   |
+| `--env-file`                                           | путь к `.env` (по умолчанию `.env`)                                                                                                |
+
+Те же параметры можно задать переменными `MAGENTO_*` (см. `.env.example`).
+
+### Результаты
+
+`results.json` дописывается после каждого URL. Поля записи: `url`, `platform`, `cloudflare`, `cloudflare_markers`, `status`, `agent_success`, `error`, `final_result`, `cart`, `screenshot`.
+
+| Статус                 | Значение                                                                                              |
+| ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| `success`              | корзина подтверждена независимо, скриншот формы checkout сохранён                                     |
+| `checkout_not_reached` | корзина подтверждена, но формы checkout нет                                                           |
+| `cloudflare_blocked`   | сайт закрыт Cloudflare (challenge), корзины нет                                                       |
+| `not_magento`          | другая платформа (Shopify, WooCommerce и т. д.), отсутствие `mage-cache-storage` не считается ошибкой |
+| `cart_not_verified`    | агент закончил, но корзина пуста                                                                      |
+| `agent_error`          | ошибка или таймаут агента                                                                             |
+
+Скриншоты лежат в `checkout_screenshots/<NN>_<домен>.png`.
+
+### Примечания
+
+- Статус и корзина определяются скриптом, а не словами агента.
+- Cookie Cloudflare сама по себе блокировкой не считается: `cloudflare_blocked` ставится только при challenge и пустой корзине.
+- Browser-Use по умолчанию отправляет анонимную телеметрию. Отключить: `ANONYMIZED_TELEMETRY=false` в `.env`.
+- Агент расходует токены DeepSeek (порядка центов на один сайт).
+
 ## Структура проекта
 
 | Файл                        | Назначение                                                                                                   |
@@ -470,6 +528,8 @@ curl "http://localhost:8000/companies/Barolo%20%26%20Champagne%20GbR"
 | `db.py`                     | подключение к PostgreSQL, `CompanyStatus`, `init_db()`, `write_company_result()`                             |
 | `impressum.py`              | загрузка страниц, поиск Impressum, оптимизация текста, клиент DeepSeek, маппинг и статусы                    |
 | `enrich_companies.py`       | скрипт обогащения: выборка из БД, цикл обработки, запись результатов                                         |
+| `magento_cart_agent.py`     | скрипт AI-агента: товар в корзину и форма checkout                                                           |
+| `urls.txt`                  | список ссылок для AI-агента                                                                                  |
 
 ## Частые проблемы
 

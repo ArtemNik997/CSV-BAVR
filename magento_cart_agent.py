@@ -1,3 +1,16 @@
+"""AI browser agent: add a product to the cart on shop sites and capture the checkout form.
+
+For every URL in a text file it launches its own Playwright Chromium (exposed over CDP),
+attaches Browser-Use to the same browser, lets the agent add a product to the cart,
+verifies the cart independently (Magento 'mage-cache-storage'), detects Cloudflare and
+non-Magento platforms, and saves a screenshot of the checkout form.
+
+Run:
+    python magento_cart_agent.py --urls urls.txt
+    python magento_cart_agent.py --urls urls.txt --channel chrome --stop-on-success
+Results: results.json, screenshots: checkout_screenshots/
+"""
+
 from __future__ import annotations
 
 import argparse
