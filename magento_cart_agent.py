@@ -889,13 +889,19 @@ async def amain(args: argparse.Namespace) -> int:
         print(f"ERROR: invalid browser option: {e}", file=sys.stderr)
         return 2
     except Exception as e:
-        print(
-            f"ERROR: cannot start browser: {e}\n"
-            "Hint: run `python -m playwright install chromium` "
-            "(for --headless also `chromium-headless-shell`) "
-            "or use --channel chrome / msedge.",
-            file=sys.stderr,
-        )
+        if args.channel:
+            hint = (
+                f"Hint: the '{args.channel}' browser is not installed in the standard location. "
+                f"Install it, pass --executable-path to its executable, try the other --channel "
+                f"(chrome / msedge), or drop --channel to use Playwright's Chromium."
+            )
+        else:
+            hint = (
+                "Hint: run python -m playwright install chromium "
+                "(for --headless also chromium-headless-shell) "
+                "or use --channel chrome / msedge."
+            )
+        print(f"ERROR: cannot start browser: {e}\n{hint}", file=sys.stderr)
         return 3
 
     CDP_PORT = handle.port
