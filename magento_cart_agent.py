@@ -845,9 +845,12 @@ async def take_checkout_screenshot(
                 pass
             Path(out_dir).mkdir(parents=True, exist_ok=True)
             path = Path(out_dir) / f"{index:02d}_{safe_domain(current_url)}.png"
-            await page.screenshot(
-                path=str(path)
-            )  # viewport: the agent scrolled the form into view
+            try:
+                await page.screenshot(path=str(path), full_page=True)
+            except (
+                Exception
+            ):  # very tall page or odd layout: fall back to the visible area
+                await page.screenshot(path=str(path))
             return path.as_posix()
         finally:
             await browser.close()  # disconnect only
