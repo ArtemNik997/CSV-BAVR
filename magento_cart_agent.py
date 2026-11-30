@@ -35,8 +35,8 @@ from browser_use import Agent, Browser, Tools
 from dotenv import load_dotenv
 from playwright.async_api import BrowserContext, Playwright, async_playwright
 
-CURRENT_URL: str = ""  # site the agent is working on right now (scopes the cart read)
-CDP_PORT: int = 0  # port of our own Chromium, set after launch (stage 4)
+CURRENT_URL: str = ""
+CDP_PORT: int = 0
 
 STEALTH_JS = """
 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
@@ -764,13 +764,13 @@ async def process_url(
         "platform": platform,
         "cloudflare": bool(site["cloudflare_markers"]) or agent_says_blocked,
         "cloudflare_markers": site["cloudflare_markers"],
-        "status": classify(cart, platform, blocked, error),
+        "status": status,
         "agent_success": result.success if result is not None else None,
         "agent_status": result.status if result is not None else None,
         "error": error,
         "final_result": text,
         "cart": cart,
-        "screenshot": None,  # filled in stage 12
+        "screenshot": screenshot,  # filled in stage 12
         "verify_calls": VERIFY_CALLS,
         "steps": result.steps if result is not None else None,
         "duration_s": round(result.duration_s, 1) if result is not None else None,
@@ -904,7 +904,7 @@ async def amain(args: argparse.Namespace) -> int:
             records.append(rec)
             print_record(rec)
             write_results(args.output, llm, records)
-            if args.stop_on_success and rec["status"] == "success":
+            if args.stop_on_success and rec["cart"].get("in_cart"):
                 print("--stop-on-success: stopping after the first verified cart")
                 break
 
@@ -912,7 +912,6 @@ async def amain(args: argparse.Namespace) -> int:
         for rec in records:
             print(f"  {rec['status']:<20} {rec['platform']:<12} {rec['url']}")
         print(f"Results written to {args.output}")
-        # Stage 12: checkout screenshot
 
     finally:
         if browser is not None:
