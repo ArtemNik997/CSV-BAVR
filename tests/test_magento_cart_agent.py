@@ -1,4 +1,7 @@
 import pytest
+import asyncio
+import types
+
 
 import magento_cart_agent as m
 
@@ -74,3 +77,64 @@ def test_classify():
     assert m.classify(empty, "shopify", False, None) == "not_magento"
     assert m.classify(empty, "magento", False, "boom") == "agent_error"
     assert m.classify(empty, "magento", False, None) == "cart_not_verified"
+
+
+class _FakeResult:
+    success, status, steps, duration_s, cost_usd, error, partial = (
+        True,
+        "completed",
+        5,
+        10.0,
+        0.01,
+        None,
+        None,
+    )
+
+    def final_result(self):
+        return "ok\nREPORT: platform=magento; cloudflare=no"
+
+
+def _run_process_url(monkeypatch, shot):
+    async def agent(*a, **k):
+        return _FakeResult()
+
+    async def cart(*a, **k):
+        return {
+            "in_cart": True,
+            "summary_count": 1,
+            "items_count": 1,
+            "subtotal": 1.0,
+            "skus": ["A"],
+        }
+
+    async def site(*a, **k):
+        return {
+            "platform": "magento",
+            "platform_signals": [],
+            "cloudflare_markers": [],
+            "cloudflare_challenge": False,
+            "pages_checked": 1,
+        }
+
+    async def snap(*a, **k):
+        return shot
+
+    for name, fn in [
+        ("run_agent", agent),
+        ("read_cart", cart),
+        ("detect_site", site),
+        ("take_checkout_screenshot", snap),
+    ]:
+        monkeypatch.setattr(m, name, fn)
+    args = types.SimpleNamespace(screenshot_dir="shots")
+    return asyncio.run(m.process_url(None, "x", "https://a.de", args, 1))
+
+
+def test_process_url_records_screenshot(monkeypatch):
+    rec = _run_process_url(monkeypatch, "shots/01_a.de.png")
+    assert (rec["status"], rec["screenshot"]) == ("success", "shots/01_a.de.png")
+
+
+def test_process_url_without_screenshot(monkeypatch):
+    rec = _run_process_url(monkeypatch, None)
+    assert (rec["status"], rec["screenshot"]) == ("checkout_not_reached", None)
