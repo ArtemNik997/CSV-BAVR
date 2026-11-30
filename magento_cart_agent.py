@@ -847,10 +847,15 @@ async def take_checkout_screenshot(
             path = Path(out_dir) / f"{index:02d}_{safe_domain(current_url)}.png"
             try:
                 await page.screenshot(path=str(path), full_page=True)
+                print(f"Screenshot saved (full page): {path.as_posix()}")
             except (
                 Exception
-            ):  # very tall page or odd layout: fall back to the visible area
+            ) as e:  # very tall page or odd layout: fall back to the visible area
                 await page.screenshot(path=str(path))
+                print(
+                    f"WARNING: full-page screenshot failed ({type(e).name}); "
+                    f"saved the visible area only: {path.as_posix()}"
+                )
             return path.as_posix()
         finally:
             await browser.close()  # disconnect only
