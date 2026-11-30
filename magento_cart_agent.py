@@ -770,7 +770,7 @@ async def process_url(
         "error": error,
         "final_result": text,
         "cart": cart,
-        "screenshot": screenshot,  # filled in stage 12
+        "screenshot": screenshot,
         "verify_calls": VERIFY_CALLS,
         "steps": result.steps if result is not None else None,
         "duration_s": round(result.duration_s, 1) if result is not None else None,
