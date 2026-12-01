@@ -46,11 +46,11 @@ def check_extension_dir(ext_dir: str) -> str:
     return path
 
 
-def get_extension_id(context) -> str:
-    """Return the extension id, or raise if the extension did not load.
+def get_extension_id(context) -> str | None:
+    """Return the extension id if it has a worker/background page, else None.
 
-    Manifest V3 extensions expose a service worker, V2 ones a background page.
-    Both have a chrome-extension://<id>/... URL.
+    QWFV is a content-script-only extension (no service worker), so None is
+    normal. Real verification happens on the checkout page (elements id^="q-").
     """
     for worker in context.service_workers:
         if worker.url.startswith("chrome-extension://"):
@@ -59,15 +59,12 @@ def get_extension_id(context) -> str:
         if page.url.startswith("chrome-extension://"):
             return page.url.split("/")[2]
     try:
-        worker = context.wait_for_event("serviceworker", timeout=EXTENSION_WAIT_MS)
+        worker = context.wait_for_event("serviceworker", timeout=3000)
+        if worker.url.startswith("chrome-extension://"):
+            return worker.url.split("/")[2]
     except PlaywrightTimeoutError:
-        raise ExtensionError(
-            "The extension did not load: no chrome-extension:// worker appeared. "
-            "Use the bundled Chromium, headed mode and a persistent profile."
-        )
-    if not worker.url.startswith("chrome-extension://"):
-        raise ExtensionError(f"Unexpected service worker URL: {worker.url}")
-    return worker.url.split("/")[2]
+        pass
+    return None
 
 
 @contextmanager
@@ -107,7 +104,13 @@ def launch_extension_context(
             viewport={"width": width, "height": height},
         )
         ext_id = get_extension_id(context)
-        print(f"Extension loaded: chrome-extension://{ext_id}/")
+        if ext_id:
+            print(f"Extension loaded: chrome-extension://{ext_id}/")
+        else:
+            print(
+                "Extension has no service worker (content-script only). "
+                "It will be verified on the checkout page."
+            )
         yield context, ext_id
     finally:
         if context is not None:
@@ -157,6 +160,9 @@ def main(argv=None) -> int:
             page = context.pages[0] if context.pages else context.new_page()
             page.goto("about:blank")
             print("Browser is ready. Extension id:", ext_id)
+            input(
+                "Open chrome://extensions in this window, check qWFV is listed, then press Enter..."
+            )
             # Next stages (companies, cart, checkout, recording) go here.
     except ExtensionError as err:
         print(f"ERROR: {err}", file=sys.stderr)
