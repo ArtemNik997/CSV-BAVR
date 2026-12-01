@@ -206,18 +206,34 @@ def missing_address_fields(row: dict) -> list:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+
+    try:
+        companies = fetch_pending_companies(args.company, args.limit)
+    except Exception as err:  # DB settings missing, DB unreachable, ...
+        print(f"ERROR: cannot read companies: {err}", file=sys.stderr)
+        return 1
+
+    if not companies:
+        print("No companies without video. Nothing to do.")
+        return 0
+
+    print(f"Companies without video: {len(companies)}")
+    for c in companies:
+        missing = missing_address_fields(c)
+        address = (
+            "address complete" if not missing else "missing: " + ", ".join(missing)
+        )
+        print(f"  [{c['id']}] {c['company_name']} ({address})")
+
+    if args.dry_run:
+        return 0
+
     try:
         with launch_extension_context(
             args.extension_dir, args.profile_dir, args.width, args.height
         ) as (context, ext_id):
-            # Stage 1 check only: open a page to see that the browser works.
-            page = context.pages[0] if context.pages else context.new_page()
-            page.goto("about:blank")
-            print("Browser is ready. Extension id:", ext_id)
-            input(
-                "Open chrome://extensions in this window, check qWFV is listed, then press Enter..."
-            )
-            # Next stages (companies, cart, checkout, recording) go here.
+            print("Browser is ready.")
+            # Next stages (address check, cart, checkout, recording) go here.
     except ExtensionError as err:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1
