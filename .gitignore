@@ -231,3 +231,5 @@ videos.db-shm
 checkout_screenshots/
 results.json
 results.tmp
+.chrome-profile/
+.chrome-profiles/
