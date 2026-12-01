@@ -1,0 +1,168 @@
+"""Record the postal-address entry on a Magento checkout with the QWFV extension.
+
+Stage 1: launch headed Chromium with the QWFV extension in a persistent profile
+and verify that the extension is loaded.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+import tempfile
+from contextlib import contextmanager
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
+
+DEFAULT_EXTENSION_DIR = "./extensions/qwfv-integration-chrome-extension-1.0.0"
+DEFAULT_WIDTH = 1440
+DEFAULT_HEIGHT = 900
+EXTENSION_WAIT_MS = 10_000
+
+
+class ExtensionError(Exception):
+    """The extension folder is wrong or the extension did not load."""
+
+
+def load_env(env_file: str) -> None:
+    """Load .env (if python-dotenv is installed) before reading env defaults."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv(env_file)
+
+
+def check_extension_dir(ext_dir: str) -> str:
+    """Return the absolute extension path, or raise if manifest.json is missing."""
+    path = os.path.abspath(ext_dir)
+    if not os.path.isfile(os.path.join(path, "manifest.json")):
+        raise ExtensionError(
+            f"manifest.json not found in {path}. "
+            "Unzip the QWFV extension there (the folder must contain manifest.json)."
+        )
+    return path
+
+
+def get_extension_id(context) -> str:
+    """Return the extension id, or raise if the extension did not load.
+
+    Manifest V3 extensions expose a service worker, V2 ones a background page.
+    Both have a chrome-extension://<id>/... URL.
+    """
+    for worker in context.service_workers:
+        if worker.url.startswith("chrome-extension://"):
+            return worker.url.split("/")[2]
+    for page in context.background_pages:
+        if page.url.startswith("chrome-extension://"):
+            return page.url.split("/")[2]
+    try:
+        worker = context.wait_for_event("serviceworker", timeout=EXTENSION_WAIT_MS)
+    except PlaywrightTimeoutError:
+        raise ExtensionError(
+            "The extension did not load: no chrome-extension:// worker appeared. "
+            "Use the bundled Chromium, headed mode and a persistent profile."
+        )
+    if not worker.url.startswith("chrome-extension://"):
+        raise ExtensionError(f"Unexpected service worker URL: {worker.url}")
+    return worker.url.split("/")[2]
+
+
+@contextmanager
+def launch_extension_context(
+    ext_dir: str,
+    profile_dir: str | None = None,
+    width: int = DEFAULT_WIDTH,
+    height: int = DEFAULT_HEIGHT,
+):
+    """Start headed Chromium with the extension. Yields (context, extension_id).
+
+    - profile_dir is the persistent "Chrome profile". If None, a temporary one is
+      created and removed at the end; a given profile is kept between runs.
+    - The whole session (cart, checkout, recording) must use this one context,
+      otherwise the extension is not active.
+    """
+    ext_path = check_extension_dir(ext_dir)
+
+    temp_profile = None
+    if profile_dir:
+        profile = os.path.abspath(profile_dir)
+        os.makedirs(profile, exist_ok=True)
+    else:
+        temp_profile = tempfile.mkdtemp(prefix="qwfv-profile-")
+        profile = temp_profile
+
+    pw = sync_playwright().start()
+    context = None
+    try:
+        context = pw.chromium.launch_persistent_context(
+            profile,  # required positional argument
+            headless=False,  # extensions do not work in classic headless
+            args=[
+                f"--disable-extensions-except={ext_path}",
+                f"--load-extension={ext_path}",
+            ],
+            viewport={"width": width, "height": height},
+        )
+        ext_id = get_extension_id(context)
+        print(f"Extension loaded: chrome-extension://{ext_id}/")
+        yield context, ext_id
+    finally:
+        if context is not None:
+            try:
+                context.close()
+            except Exception:
+                pass
+        pw.stop()
+        if temp_profile:
+            shutil.rmtree(temp_profile, ignore_errors=True)
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    # Read --env-file first so .env values can be used as defaults.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--env-file", default=".env")
+    pre_args, _ = pre.parse_known_args(argv)
+    load_env(pre_args.env_file)
+
+    p = argparse.ArgumentParser(
+        description="Record the postal-address entry on a Magento checkout "
+        "with the QWFV extension.",
+        parents=[pre],
+    )
+    p.add_argument(
+        "--extension-dir",
+        default=os.environ.get("QWFV_EXTENSION_DIR", DEFAULT_EXTENSION_DIR),
+        help="folder with the unzipped extension (must contain manifest.json)",
+    )
+    p.add_argument(
+        "--profile-dir",
+        default=os.environ.get("QWFV_PROFILE_DIR") or None,
+        help="persistent Chrome profile folder (default: temporary, deleted at the end)",
+    )
+    p.add_argument("--width", type=int, default=DEFAULT_WIDTH)
+    p.add_argument("--height", type=int, default=DEFAULT_HEIGHT)
+    return p.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    try:
+        with launch_extension_context(
+            args.extension_dir, args.profile_dir, args.width, args.height
+        ) as (context, ext_id):
+            # Stage 1 check only: open a page to see that the browser works.
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto("about:blank")
+            print("Browser is ready. Extension id:", ext_id)
+            # Next stages (companies, cart, checkout, recording) go here.
+    except ExtensionError as err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
