@@ -321,10 +321,15 @@ def ensure_address(company: dict) -> dict:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)-7s | %(message)s",
+        datefmt="%H:%M:%S",
+    )
 
     try:
         companies = fetch_pending_companies(args.company, args.limit)
-    except Exception as err:  # DB settings missing, DB unreachable, ...
+    except Exception as err:
         print(f"ERROR: cannot read companies: {err}", file=sys.stderr)
         return 1
 
@@ -343,12 +348,36 @@ def main(argv=None) -> int:
     if args.dry_run:
         return 0
 
+    ready, results = [], []
+    for company in companies:
+        try:
+            addr = ensure_address(company)
+        except Exception as err:
+            log.exception("%s | address check failed", company["company_name"])
+            addr = {"ok": False, "source": None, "error": str(err)}
+        if addr["ok"]:
+            ready.append((company, addr))
+        else:
+            log.warning("%s | skipped: %s", company["company_name"], addr["error"])
+            results.append(
+                {
+                    "company_name": company["company_name"],
+                    "status": "skipped",
+                    "address_source": addr["source"],
+                    "error": addr["error"],
+                }
+            )
+
+    print(f"Ready for recording: {len(ready)}, skipped: {len(results)}")
+    if args.address_only or not ready:
+        return 0
+
     try:
         with launch_extension_context(
             args.extension_dir, args.profile_dir, args.width, args.height
         ) as (context, ext_id):
             print("Browser is ready.")
-            # Next stages (address check, cart, checkout, recording) go here.
+            # Next stages (cart, checkout, recording) go here, for each (company, addr).
     except ExtensionError as err:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1
