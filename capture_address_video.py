@@ -13,6 +13,8 @@ import sys
 import tempfile
 from contextlib import contextmanager
 import logging
+import re
+from pathlib import Path
 
 from db import CompanyStatus, connect, write_company_result
 from impressum import (
@@ -182,6 +184,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         action="store_true",
         help="only complete the addresses (Impressum), do not open the browser",
     )
+    p.add_argument("--video-dir", default="./video", help="where to save videos")
 
     return p.parse_args(argv)
 
@@ -323,6 +326,27 @@ def ensure_address(company: dict) -> dict:
 
     set_company_status(cid, CompanyStatus.OK)
     return {"ok": True, "source": "impressum", "error": None}
+
+
+def video_path_for(video_dir: str, company_name: str) -> Path:
+    safe = re.sub(r"[^\w.-]+", "_", company_name.strip()).strip("._") or "company"
+    return Path(video_dir) / f"{safe}.webm"
+
+
+def start_recording(page, video_path: Path, width: int, height: int) -> None:
+    """Start the video when the address form is visible: pointer + click highlight on.
+
+    Do not combine with record_video_dir: both use the same capture.
+    """
+    video_path.parent.mkdir(parents=True, exist_ok=True)
+    if video_path.exists():
+        video_path.unlink()
+    page.screencast.show_actions(cursor="pointer", duration=600)
+    page.screencast.start(path=str(video_path), size={"width": width, "height": height})
+
+
+def stop_recording(page) -> None:
+    page.screencast.stop()  # the file is written here
 
 
 def main(argv=None) -> int:
