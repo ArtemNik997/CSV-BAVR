@@ -177,6 +177,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         action="store_true",
         help="only list companies without video, do not open the browser",
     )
+    p.add_argument(
+        "--address-only",
+        action="store_true",
+        help="only complete the addresses (Impressum), do not open the browser",
+    )
 
     return p.parse_args(argv)
 
