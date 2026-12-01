@@ -29,6 +29,7 @@ from impressum import (
     normalize_url,
     optimize_text,
 )
+from cart_checkout import reach_checkout_address_form
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
@@ -376,8 +377,29 @@ def main(argv=None) -> int:
         with launch_extension_context(
             args.extension_dir, args.profile_dir, args.width, args.height
         ) as (context, ext_id):
-            print("Browser is ready.")
-            # Next stages (cart, checkout, recording) go here, for each (company, addr).
+            for company, addr in ready:
+                name = company["company_name"]
+                flow = reach_checkout_address_form(context, company)
+                if not flow["ok"]:
+                    log.warning("%s | %s: %s", name, flow["status"], flow["error"])
+                    results.append(
+                        {
+                            "company_name": name,
+                            "status": flow["status"],
+                            "address_source": addr["source"],
+                            "error": flow["error"],
+                        }
+                    )
+                    if flow["page"] is not None:
+                        flow["page"].close()
+                    continue
+
+                print(f"[{name}] checkout address form is visible")
+                # Stage 5 (start recording) and 6 (address entry) go here.
+                input(
+                    "Form is ready. Press Enter to continue..."
+                )  # temporary, for testing
+                flow["page"].close()
     except ExtensionError as err:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1
