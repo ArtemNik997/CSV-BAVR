@@ -12,9 +12,28 @@ import shutil
 import sys
 import tempfile
 from contextlib import contextmanager
+import logging
+
+from db import CompanyStatus, connect, write_company_result
+from impressum import (
+    ApiError,
+    FetchError,
+    _address,
+    _clean,
+    decide_status,
+    extract_from_text,
+    extract_visible_text,
+    fetch,
+    find_impressum_link,
+    map_to_row,
+    normalize_url,
+    optimize_text,
+)
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
+
+log = logging.getLogger("capture_address")
 
 DEFAULT_EXTENSION_DIR = "./extensions/qwfv-integration-chrome-extension-1.0.0"
 DEFAULT_WIDTH = 1440
