@@ -20,6 +20,7 @@ DEFAULT_EXTENSION_DIR = "./extensions/qwfv-integration-chrome-extension-1.0.0"
 DEFAULT_WIDTH = 1440
 DEFAULT_HEIGHT = 900
 EXTENSION_WAIT_MS = 10_000
+ADDRESS_FIELDS = ("postcode", "city", "street", "house_no")
 
 
 class ExtensionError(Exception):
@@ -147,7 +148,60 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     p.add_argument("--width", type=int, default=DEFAULT_WIDTH)
     p.add_argument("--height", type=int, default=DEFAULT_HEIGHT)
+    p.add_argument("--company", help="process only this company")
+    p.add_argument(
+        "--limit", type=int, default=0, help="at most N companies (0 = no limit)"
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="only list companies without video, do not open the browser",
+    )
+
     return p.parse_args(argv)
+
+
+def build_pending_query(company=None, limit=None):
+    """SQL for companies that have no video yet.
+
+    A company "has a video" when a videos row exists with a non-empty video_url.
+    The condition is in the JOIN, so a row with an empty video_url counts as
+    "no video". All values are passed as %s parameters.
+    """
+    sql = (
+        "SELECT c.* FROM companies c "
+        "LEFT JOIN videos v ON v.company_name = c.company_name "
+        "AND COALESCE(TRIM(v.video_url), '') <> '' "
+        "WHERE v.company_name IS NULL"
+    )
+    params = []
+    if company:
+        sql += " AND c.company_name = %s"
+        params.append(company)
+    sql += " ORDER BY c.id"
+    if limit and limit > 0:
+        sql += " LIMIT %s"
+        params.append(limit)
+    return sql, params
+
+
+def fetch_pending_companies(company=None, limit=None) -> list:
+    """Return companies without a video as a list of dicts."""
+    from db import connect  # imported here so stage 1 works without DB settings
+
+    sql, params = build_pending_query(company, limit)
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def missing_address_fields(row: dict) -> list:
+    """Names of address columns that are NULL or empty."""
+    return [f for f in ADDRESS_FIELDS if not str(row.get(f) or "").strip()]
 
 
 def main(argv=None) -> int:
