@@ -223,6 +223,102 @@ def missing_address_fields(row: dict) -> list:
     return [f for f in ADDRESS_FIELDS if not str(row.get(f) or "").strip()]
 
 
+def fill_missing_address_columns(company_id: int, address: dict) -> None:
+    """Write address parts into EMPTY columns only; filled ones are never overwritten."""
+    assignments = ", ".join(
+        f"{f} = COALESCE(NULLIF(TRIM({f}), ''), %s)" for f in ADDRESS_FIELDS
+    )
+    sql = f"UPDATE companies SET {assignments}, updated_at = NOW() WHERE id = %s"
+    params = [address.get(f) for f in ADDRESS_FIELDS] + [company_id]
+    conn = connect()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+    finally:
+        conn.close()
+
+
+def set_company_status(company_id: int, status) -> None:
+    conn = connect()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE companies SET status = %s, updated_at = NOW() WHERE id = %s",
+                (int(status), company_id),
+            )
+    finally:
+        conn.close()
+
+
+def ensure_address(company: dict) -> dict:
+    """Make sure postcode/city/street/house_no are filled; use Impressum if not.
+
+    Returns {"ok": bool, "source": "db" | "impressum", "error": str | None}.
+    On success the company dict is updated, so later stages see the full address.
+    """
+    cid, name = company["id"], company["company_name"]
+    missing = missing_address_fields(company)
+    if not missing:
+        return {"ok": True, "source": "db", "error": None}
+
+    log.info("%s | missing: %s, reading Impressum", name, ", ".join(missing))
+    impressum_url = None
+    try:
+        url = normalize_url(company.get("web"))
+        if url is None:
+            write_company_result(cid, CompanyStatus.NO_WEBSITE)
+            return {
+                "ok": False,
+                "source": "impressum",
+                "error": "no website (status 5)",
+            }
+
+        home = fetch(url)
+        impressum_url = find_impressum_link(home.content, home.url)
+        if impressum_url is None:
+            write_company_result(cid, CompanyStatus.NO_IMPRESSUM_LINK_FOUND)
+            return {
+                "ok": False,
+                "source": "impressum",
+                "error": "no Impressum link (status 1)",
+            }
+
+        page = fetch(impressum_url)
+        optimized = optimize_text(extract_visible_text(page.content))
+        log.info("%s", optimized.summary(name))
+        data = extract_from_text(optimized.text)
+        write_company_result(
+            cid, decide_status(data), impressum_url, map_to_row(data, name)
+        )
+    except (FetchError, ApiError) as err:
+        write_company_result(cid, CompanyStatus.ERROR, impressum_url)
+        return {"ok": False, "source": "impressum", "error": f"{err} (status 4)"}
+
+    # Take the four address parts from the structured answer.
+    found = _address(data)
+    extracted = {}
+    for f in ADDRESS_FIELDS:
+        value = _clean(found.get(f))
+        extracted[f] = None if value is None else str(value)
+
+    fill_missing_address_columns(cid, extracted)
+    for f in ADDRESS_FIELDS:  # keep the in-memory row in sync with the DB
+        if not str(company.get(f) or "").strip():
+            company[f] = extracted[f]
+
+    still_missing = missing_address_fields(company)
+    if still_missing:
+        set_company_status(cid, CompanyStatus.ADDRESS_INCOMPLETE)
+        return {
+            "ok": False,
+            "source": "impressum",
+            "error": "address incomplete, missing: " + ", ".join(still_missing),
+        }
+
+    set_company_status(cid, CompanyStatus.OK)
+    return {"ok": True, "source": "impressum", "error": None}
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
 
