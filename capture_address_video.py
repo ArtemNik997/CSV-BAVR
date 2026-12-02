@@ -549,6 +549,7 @@ def main(argv=None) -> int:
     if args.dry_run:
         return 0
 
+    # Stage 3: make sure every company has a full address.
     ready, results = [], []
     for company in companies:
         try:
@@ -560,73 +561,25 @@ def main(argv=None) -> int:
             ready.append((company, addr))
         else:
             log.warning("%s | skipped: %s", company["company_name"], addr["error"])
-            results.append(
-                {
-                    "company_name": company["company_name"],
-                    "status": "skipped",
-                    "address_source": addr["source"],
-                    "error": addr["error"],
-                }
-            )
+            results.append(make_result(company, addr, "skipped", error=addr["error"]))
 
     print(f"Ready for recording: {len(ready)}, skipped: {len(results)}")
     if args.address_only or not ready:
+        print_summary(results)
         return 0
 
+    # Stages 4-7: one persistent browser (with the extension) for all companies.
     try:
         with launch_extension_context(
             args.extension_dir, args.profile_dir, args.width, args.height
         ) as (context, ext_id):
             for company, addr in ready:
-                name = company["company_name"]
-                flow = reach_checkout_address_form(context, company)
-                if not flow["ok"]:
-                    log.warning("%s | %s: %s", name, flow["status"], flow["error"])
-                    results.append(
-                        {
-                            "company_name": name,
-                            "status": flow["status"],
-                            "address_source": addr["source"],
-                            "error": flow["error"],
-                        }
-                    )
-                    if flow["page"] is not None:
-                        flow["page"].close()
-                    continue
-
-                print(f"[{name}] checkout address form is visible")
-                video_path = os.path.join(
-                    args.video_dir, qscript._safe_name(name) + ".webm"
-                )
-                page = flow["page"]
-                address = {f: str(company.get(f) or "").strip() for f in ADDRESS_FIELDS}
-                outcome, error = None, None
-                try:
-                    with recording(
-                        context, page, video_path, args.width, args.height
-                    ) as cur:
-                        outcome = run_address_scenario(page, cur, address)
-                        page.wait_for_timeout(2500)  # hold the final state on screen
-                except Exception as err:  # the video is still saved by recording()
-                    error = f"{type(err).__name__}: {str(err)[:200]}"
-                    log.exception("%s | scenario failed", name)
-                print(f"[{name}] video saved: {os.path.abspath(video_path)}")
-                print(f"[{name}] result: {outcome or error}")
-                results.append(
-                    {
-                        "company_name": name,
-                        "status": "recorded",
-                        "address_source": addr["source"],
-                        "video_path": video_path,
-                        "scenario": outcome,
-                        "error": error,
-                    }
-                )
-                page.close()
-
+                results.append(record_company(context, company, addr, args))
     except ExtensionError as err:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1
+
+    print_summary(results)
     return 0
 
 
