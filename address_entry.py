@@ -148,6 +148,7 @@ def run_address_scenario(page, cur, address: dict) -> dict:
     else:
         move_and_click(page, cur, street)
         page.keyboard.press("End")  # keep the chosen street, append after it
+        separator = "" if street.input_value().endswith(" ") else " "
         qscript._type_human(page, " " + address["house_no"])
     out["street_value"] = street.input_value().strip()
 
