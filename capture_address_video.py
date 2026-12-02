@@ -35,6 +35,7 @@ from cart_checkout import reach_checkout_address_form
 import qscript
 from address_entry import move_and_click, run_address_scenario
 from cart_checkout import ADDRESS_FORM_FIELD, reach_checkout_address_form
+from video_client import UploadVideoEx
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
@@ -196,6 +197,16 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--video-dir",
         default=os.environ.get("QWFV_VIDEO_DIR", DEFAULT_VIDEO_DIR),
         help="folder for the recorded videos",
+    )
+    p.add_argument(
+        "--server",
+        default=os.environ.get("QWFV_SERVER", "http://localhost:8000"),
+        help="web-service base URL for the upload",
+    )
+    p.add_argument(
+        "--no-upload",
+        action="store_true",
+        help="record only: do not upload and do not update the DB",
     )
 
     return p.parse_args(argv)
