@@ -15,6 +15,8 @@ from contextlib import contextmanager
 import logging
 import re
 from pathlib import Path
+import json
+from datetime import datetime, timezone
 
 from db import CompanyStatus, connect, write_company_result
 from impressum import (
@@ -50,6 +52,8 @@ ADDRESS_FIELDS = ("postcode", "city", "street", "house_no")
 
 DEFAULT_VIDEO_DIR = "./video_address"  # separate from ./video of the earlier tasks
 NATIVE_POINTER = False  # True: Playwright's own pointer instead of cursor.js
+
+SUCCESS_STATUSES = ("uploaded", "recorded_not_uploaded")
 
 _cursor_registered = False
 
@@ -200,13 +204,23 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     p.add_argument(
         "--server",
-        default=os.environ.get("QWFV_SERVER", "http://localhost:8000"),
+        default=os.environ.get("QWFV_SERVER", "http://localhost:8000") or None,
         help="web-service base URL for the upload",
     )
     p.add_argument(
         "--no-upload",
         action="store_true",
         help="record only: do not upload and do not update the DB",
+    )
+    p.add_argument(
+        "--stop-on-first",
+        action="store_true",
+        help="stop after the first successfully recorded company",
+    )
+    p.add_argument(
+        "--output",
+        default=os.environ.get("QWFV_OUTPUT", "address_results.json"),
+        help="per-company results JSON",
     )
 
     return p.parse_args(argv)
@@ -479,7 +493,7 @@ def record_company(context, company: dict, addr: dict, args) -> dict:
                 error=outcome.get("error")
                 or "city or street was not selected from the suggestions",
             )
-        if args.no_upload:
+        if args.no_upload or not args.server:
             return make_result(
                 company, addr, "recorded_not_uploaded", video_path, outcome=outcome
             )
