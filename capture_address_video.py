@@ -407,6 +407,119 @@ def stop_recording(page) -> None:
     page.screencast.stop()  # the file is written here
 
 
+def scenario_succeeded(outcome) -> bool:
+    """True only if the recorded scenario shows a complete, correct address entry."""
+    if not outcome or outcome.get("error"):
+        return False
+    city_ok = outcome["city_autofilled"] or bool(outcome["city_suggested"])
+    return bool(outcome["country_set"] and city_ok and outcome["street_suggested"])
+
+
+def upload_and_update(server: str, company: dict, video_path: str) -> dict:
+    """Upload the video (the server upserts the videos row) and mark the company OK."""
+    info = UploadVideoEx(server, video_path, company["company_name"])
+    set_company_status(company["id"], CompanyStatus.OK)  # also sets updated_at = NOW()
+    return info
+
+
+def make_result(
+    company, addr, status, video_path=None, video_url=None, outcome=None, error=None
+) -> dict:
+    outcome = outcome or {}
+    return {
+        "company_name": company["company_name"],
+        "status": status,
+        "video_path": video_path,
+        "video_url": video_url,
+        "address_source": addr["source"],
+        "country": outcome.get("country"),
+        "city_autofilled": outcome.get("city_autofilled"),
+        "street_suggested": outcome.get("street_suggested"),
+        "error": error,
+    }
+
+
+def record_company(context, company: dict, addr: dict, args) -> dict:
+    """Cart -> checkout -> record the address entry -> upload -> update the DB."""
+    name = company["company_name"]
+    flow = reach_checkout_address_form(context, company)
+    page = flow["page"]
+    try:
+        if not flow["ok"]:
+            log.warning("%s | %s: %s", name, flow["status"], flow["error"])
+            return make_result(company, addr, flow["status"], error=flow["error"])
+
+        print(f"[{name}] checkout address form is visible")
+        video_path = os.path.join(args.video_dir, qscript._safe_name(name) + ".webm")
+        address = {f: str(company.get(f) or "").strip() for f in ADDRESS_FIELDS}
+        outcome = None
+        try:
+            with recording(context, page, video_path, args.width, args.height) as cur:
+                outcome = run_address_scenario(page, cur, address)
+                page.wait_for_timeout(2500)  # hold the final state on screen
+        except Exception as err:  # the file is still written by recording()
+            log.exception("%s | scenario failed", name)
+            return make_result(
+                company,
+                addr,
+                "scenario_failed",
+                video_path,
+                outcome=outcome,
+                error=f"{type(err).__name__}: {str(err)[:200]}",
+            )
+        print(f"[{name}] video saved: {os.path.abspath(video_path)}")
+
+        if not scenario_succeeded(outcome):
+            return make_result(
+                company,
+                addr,
+                "scenario_incomplete",
+                video_path,
+                outcome=outcome,
+                error=outcome.get("error")
+                or "city or street was not selected from the suggestions",
+            )
+        if args.no_upload:
+            return make_result(
+                company, addr, "recorded_not_uploaded", video_path, outcome=outcome
+            )
+
+        try:
+            info = upload_and_update(args.server, company, video_path)
+        except Exception as err:
+            log.exception("%s | upload failed", name)
+            return make_result(
+                company,
+                addr,
+                "upload_failed",
+                video_path,
+                outcome=outcome,
+                error=str(err)[:300],
+            )
+        print(
+            f"[{name}] uploaded: {info['video_url']} "
+            f"(process_status={info.get('process_status')})"
+        )
+        return make_result(
+            company, addr, "uploaded", video_path, info["video_url"], outcome
+        )
+    finally:
+        if page is not None:
+            page.close()
+
+
+def print_summary(results: list) -> None:
+    uploaded = sum(1 for r in results if r["status"] == "uploaded")
+    print(
+        f"Done: {uploaded} uploaded, {len(results) - uploaded} not uploaded "
+        f"(of {len(results)})."
+    )
+    for r in results:
+        if r["status"] != "uploaded":
+            note = f" ({r['error']})" if r["error"] else ""
+            print(f"  {r['company_name']}: {r['status']}{note}")
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(
