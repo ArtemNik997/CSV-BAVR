@@ -192,7 +192,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         action="store_true",
         help="only complete the addresses (Impressum), do not open the browser",
     )
-    p.add_argument("--video-dir", default="./video", help="where to save videos")
+    p.add_argument(
+        "--video-dir",
+        default=os.environ.get("QWFV_VIDEO_DIR", DEFAULT_VIDEO_DIR),
+        help="folder for the recorded videos",
+    )
 
     return p.parse_args(argv)
 
