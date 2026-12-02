@@ -32,6 +32,9 @@ from impressum import (
     optimize_text,
 )
 from cart_checkout import reach_checkout_address_form
+import qscript
+from address_entry import move_and_click
+from cart_checkout import ADDRESS_FORM_FIELD, reach_checkout_address_form
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
@@ -43,6 +46,11 @@ DEFAULT_WIDTH = 1440
 DEFAULT_HEIGHT = 900
 EXTENSION_WAIT_MS = 10_000
 ADDRESS_FIELDS = ("postcode", "city", "street", "house_no")
+
+DEFAULT_VIDEO_DIR = "./video_address"  # separate from ./video of the earlier tasks
+NATIVE_POINTER = False  # True: Playwright's own pointer instead of cursor.js
+
+_cursor_registered = False
 
 
 class ExtensionError(Exception):
@@ -245,6 +253,41 @@ def fill_missing_address_columns(company_id: int, address: dict) -> None:
             cur.execute(sql, params)
     finally:
         conn.close()
+
+
+def install_cursor(context, page) -> None:
+    """Show the project's SVG cursor, highlight and click ripple on the current page."""
+    global _cursor_registered
+    if not _cursor_registered:
+        context.add_init_script(path=qscript.INIT_SCRIPT_PATH)  # for later navigations
+        _cursor_registered = True
+    page.evaluate(
+        Path(qscript.INIT_SCRIPT_PATH).read_text(encoding="utf-8")
+    )  # right now
+
+
+@contextmanager
+def recording(context, page, video_path: str, width: int, height: int):
+    """Record `page` from this moment; yields the cursor position dict for qscript.
+
+    The file is written when the block ends (screencast.stop()).
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(video_path)), exist_ok=True)
+    cur = {"x": width / 2, "y": height / 2}
+    if not NATIVE_POINTER:
+        install_cursor(context, page)
+    page.mouse.move(
+        cur["x"], cur["y"]
+    )  # put the pointer in place BEFORE recording starts
+
+    page.screencast.show_actions(
+        cursor="pointer" if NATIVE_POINTER else "none", duration=600
+    )
+    page.screencast.start(path=video_path, size={"width": width, "height": height})
+    try:
+        yield cur
+    finally:
+        page.screencast.stop()
 
 
 def set_company_status(company_id: int, status) -> None:
