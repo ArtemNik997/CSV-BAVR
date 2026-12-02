@@ -9,6 +9,16 @@ import qscript
 SUGGESTION_CONTAINER = ".q-autocomplete-container"
 SUGGESTION_ITEM = ".q-autocomplete-suggestion"
 
+COUNTRY_SELECTOR = 'select[name="country_id"]'
+POSTCODE_SELECTOR = 'input[name="postcode"]'
+CITY_SELECTOR = 'input[name="city"]'
+STREET_SELECTOR = 'input[name="street[0]"]'
+HOUSE_NO_SELECTOR = None  # set if the form has a separate house-number field
+
+COUNTRY_LABEL = "Deutschland"
+AUTOFILL_WAIT_MS = 3000
+AUTOFILL_TICK_MS = 200
+
 LETTER_PAUSE = (0.5, 0.7)  # seconds after every typed letter (required by the task)
 
 
@@ -61,6 +71,88 @@ def type_and_pick(page, cur, field, text: str) -> bool:
             move_and_click(page, cur, item)
             return True
     return False
+
+
+def _field(page, selector: str):
+    """The first VISIBLE element for the selector (the form may have hidden copies)."""
+    return page.locator(selector).filter(visible=True).first
+
+
+def _selected_label(select) -> str:
+    return select.evaluate("el => el.options[el.selectedIndex]?.text || ''").strip()
+
+
+def set_country(page, cur, label: str = COUNTRY_LABEL) -> bool:
+    """Make sure the country select shows `label`; return True if it does."""
+    select = _field(page, COUNTRY_SELECTOR)
+    move_to(page, cur, select)  # show the pointer; the native dropdown is not recorded
+    if _selected_label(select).casefold() != label.casefold():
+        select.select_option(label=label)
+        page.wait_for_timeout(1000)  # the form re-renders after a country change
+    return _selected_label(select).casefold() == label.casefold()
+
+
+def wait_city_autofilled(page, city_field) -> bool:
+    """The extension fills the city asynchronously: poll for a few hundred ms ticks."""
+    waited = 0
+    while waited <= AUTOFILL_WAIT_MS:
+        if city_field.input_value().strip():
+            return True
+        page.wait_for_timeout(AUTOFILL_TICK_MS)
+        waited += AUTOFILL_TICK_MS
+    return False
+
+
+def run_address_scenario(page, cur, address: dict) -> dict:
+    """Enter the address the way the task describes. Never submits the order.
+
+    address: postcode, city, street, house_no (non-empty strings).
+    """
+    out = {
+        "country": COUNTRY_LABEL,
+        "country_set": False,
+        "city_autofilled": False,
+        "city_suggested": None,  # None = not needed (autofilled)
+        "street_suggested": False,
+        "street_value": "",
+        "error": None,
+    }
+
+    # 1. Country = Deutschland
+    out["country_set"] = set_country(page, cur)
+    if not out["country_set"]:
+        out["error"] = "country was not set to Deutschland"
+        return out
+
+    # 2. Postcode: click, then type
+    postcode = _field(page, POSTCODE_SELECTOR)
+    move_and_click(page, cur, postcode)
+    qscript._type_human(page, address["postcode"])
+
+    # 3. Was the city autofilled?
+    city = _field(page, CITY_SELECTOR)
+    out["city_autofilled"] = wait_city_autofilled(page, city)
+
+    # 4. City by letters, only if it was not autofilled
+    if not out["city_autofilled"]:
+        out["city_suggested"] = type_and_pick(page, cur, city, address["city"])
+
+    # 5. Street by letters, pick from the list with the mouse
+    street = _field(page, STREET_SELECTOR)
+    out["street_suggested"] = type_and_pick(page, cur, street, address["street"])
+
+    # 6. House number after the street, separated by a blank
+    if HOUSE_NO_SELECTOR:
+        move_and_click(page, cur, _field(page, HOUSE_NO_SELECTOR))
+        qscript._type_human(page, address["house_no"])
+    else:
+        move_and_click(page, cur, street)
+        page.keyboard.press("End")  # keep the chosen street, append after it
+        qscript._type_human(page, " " + address["house_no"])
+    out["street_value"] = street.input_value().strip()
+
+    # 7. Nothing is submitted, no other fields are touched.
+    return out
 
 
 def move_to(page, cur, locator) -> None:

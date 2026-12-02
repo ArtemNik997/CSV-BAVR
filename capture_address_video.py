@@ -33,7 +33,7 @@ from impressum import (
 )
 from cart_checkout import reach_checkout_address_form
 import qscript
-from address_entry import move_and_click
+from address_entry import move_and_click, run_address_scenario
 from cart_checkout import ADDRESS_FORM_FIELD, reach_checkout_address_form
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -284,9 +284,9 @@ def recording(context, page, video_path: str, width: int, height: int):
         cur["x"], cur["y"]
     )  # put the pointer in place BEFORE recording starts
 
-    page.screencast.show_actions(
-        cursor="pointer" if NATIVE_POINTER else "none", duration=600
-    )
+    if NATIVE_POINTER:  # Playwright's own pointer; it also pauses actions (~600 ms)
+        page.screencast.show_actions(cursor="pointer", duration=600)
+
     page.screencast.start(path=video_path, size={"width": width, "height": height})
     try:
         yield cur
@@ -475,14 +475,29 @@ def main(argv=None) -> int:
                     args.video_dir, qscript._safe_name(name) + ".webm"
                 )
                 page = flow["page"]
-                with recording(
-                    context, page, video_path, args.width, args.height
-                ) as cur:
-                    # Stage 6 (address entry) goes here.
-                    # For now: prove that the cursor and the click highlight are recorded.
-                    move_and_click(page, cur, page.locator(ADDRESS_FORM_FIELD).first)
-                    page.wait_for_timeout(2000)
+                address = {f: str(company.get(f) or "").strip() for f in ADDRESS_FIELDS}
+                outcome, error = None, None
+                try:
+                    with recording(
+                        context, page, video_path, args.width, args.height
+                    ) as cur:
+                        outcome = run_address_scenario(page, cur, address)
+                        page.wait_for_timeout(2500)  # hold the final state on screen
+                except Exception as err:  # the video is still saved by recording()
+                    error = f"{type(err).__name__}: {str(err)[:200]}"
+                    log.exception("%s | scenario failed", name)
                 print(f"[{name}] video saved: {os.path.abspath(video_path)}")
+                print(f"[{name}] result: {outcome or error}")
+                results.append(
+                    {
+                        "company_name": name,
+                        "status": "recorded",
+                        "address_source": addr["source"],
+                        "video_path": video_path,
+                        "scenario": outcome,
+                        "error": error,
+                    }
+                )
                 page.close()
 
     except ExtensionError as err:
