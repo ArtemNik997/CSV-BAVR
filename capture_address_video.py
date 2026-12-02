@@ -471,11 +471,20 @@ def main(argv=None) -> int:
                     continue
 
                 print(f"[{name}] checkout address form is visible")
-                # Stage 5 (start recording) and 6 (address entry) go here.
-                input(
-                    "Form is ready. Press Enter to continue..."
-                )  # temporary, for testing
-                flow["page"].close()
+                video_path = os.path.join(
+                    args.video_dir, qscript._safe_name(name) + ".webm"
+                )
+                page = flow["page"]
+                with recording(
+                    context, page, video_path, args.width, args.height
+                ) as cur:
+                    # Stage 6 (address entry) goes here.
+                    # For now: prove that the cursor and the click highlight are recorded.
+                    move_and_click(page, cur, page.locator(ADDRESS_FORM_FIELD).first)
+                    page.wait_for_timeout(2000)
+                print(f"[{name}] video saved: {os.path.abspath(video_path)}")
+                page.close()
+
     except ExtensionError as err:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1
