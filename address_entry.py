@@ -63,12 +63,8 @@ def type_and_pick(page, cur, field, text: str) -> bool:
     return False
 
 
-def move_and_click(page, cur, locator) -> None:
-    """Glide the pointer to the center of `locator`, then click with the real mouse.
-
-    Movement and click come from qscript; cursor.js draws the arrow, the yellow
-    highlight and the click ripple.
-    """
+def move_to(page, cur, locator) -> None:
+    """Glide the pointer to the center of locator"""
     locator.scroll_into_view_if_needed()
     box = locator.bounding_box()
     if box is None:
@@ -76,4 +72,9 @@ def move_and_click(page, cur, locator) -> None:
     qscript._move_smooth(
         page, cur, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
     )
+
+
+def move_and_click(page, cur, locator) -> None:
+    """Glide to locator, then click with the real mouse (arrow, highlight, ripple)."""
+    move_to(page, cur, locator)
     qscript._click_here(page)
