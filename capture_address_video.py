@@ -596,22 +596,34 @@ def main(argv=None) -> int:
             results.append(make_result(company, addr, "skipped", error=addr["error"]))
 
     print(f"Ready for recording: {len(ready)}, skipped: {len(results)}")
+    write_results(
+        args.output, results
+    )  # skipped companies are saved even if the browser fails
     if args.address_only or not ready:
         print_summary(results)
         return 0
 
-    # Stages 4-7: one persistent browser (with the extension) for all companies.
     try:
         with launch_extension_context(
             args.extension_dir, args.profile_dir, args.width, args.height
         ) as (context, ext_id):
             for company, addr in ready:
-                results.append(record_company(context, company, addr, args))
+                result = record_company(context, company, addr, args)
+                results.append(result)
+                write_results(args.output, results)  # after EVERY company
+                if args.stop_on_first and result["status"] in SUCCESS_STATUSES:
+                    print(
+                        "Stopping after the first recorded company (--stop-on-first)."
+                    )
+                    break
     except ExtensionError as err:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1
+    finally:
+        write_results(args.output, results)  # also on Ctrl+C or an unexpected error
 
     print_summary(results)
+    print(f"Results: {os.path.abspath(args.output)}")
     return 0
 
 

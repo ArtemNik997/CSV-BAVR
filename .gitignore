@@ -234,3 +234,5 @@ results.json
 results.tmp
 .chrome-profile/
 .chrome-profiles/
+address_results.json
+address_results.tmp
