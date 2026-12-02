@@ -448,7 +448,10 @@ def make_result(
         "address_source": addr["source"],
         "country": outcome.get("country"),
         "city_autofilled": outcome.get("city_autofilled"),
+        "city_suggested": outcome.get("city_suggested"),
         "street_suggested": outcome.get("street_suggested"),
+        "street_value": outcome.get("street_value"),
+        "warnings": outcome.get("warnings", []),
         "error": error,
     }
 
@@ -532,6 +535,21 @@ def print_summary(results: list) -> None:
         if r["status"] != "uploaded":
             note = f" ({r['error']})" if r["error"] else ""
             print(f"  {r['company_name']}: {r['status']}{note}")
+
+
+def write_results(path: str, records: list) -> None:
+    uploaded = sum(1 for r in records if r["status"] == "uploaded")
+    payload = {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "total": len(records),
+        "uploaded": uploaded,
+        "results": records,
+    }
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(target)
 
 
 def main(argv=None) -> int:
