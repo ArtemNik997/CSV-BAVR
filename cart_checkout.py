@@ -44,6 +44,22 @@ CF_DOM = "#challenge-form, #challenge-running, iframe[src*='challenges.cloudflar
 MAX_PRODUCTS_TO_TRY = 4
 PAGE_TIMEOUT_MS = 15_000
 
+GENERIC_PRODUCT_LINKS_JS = """
+() => {
+  const skip = /impressum|datenschutz|agb|kontakt|versand|widerruf|faq|blog|cookie|login|account|konto|cart|checkout|wishlist|compare|search|newsletter/i;
+  const scope = document.querySelector('main, #maincontent, .page-main') || document.body;
+  const out = [];
+  for (const a of scope.querySelectorAll('a[href]')) {
+    const href = a.href;
+    if (!href.startsWith(location.origin) || skip.test(href)) continue;
+    if (a.closest('nav, header, footer')) continue;
+    if (!/\\.html($|\\?)/.test(href)) continue;
+    if (!out.includes(href)) out.push(href);
+  }
+  return out;
+}
+"""
+
 
 def _result(status, error=None, page=None, platform="unknown"):
     return {
@@ -110,6 +126,9 @@ def find_product_links(page) -> list:
             PRODUCT_LINK_SELECTOR, "els => els.map(e => e.href)"
         )
         links = list(dict.fromkeys(h for h in hrefs if h))[:MAX_PRODUCTS_TO_TRY]
+        if not links:
+            hrefs = page.evaluate(GENERIC_PRODUCT_LINKS_JS)
+            links = list(dict.fromkeys(hrefs))[:MAX_PRODUCTS_TO_TRY]
         if links or attempt == 1:
             return links
         category = page.locator(CATEGORY_LINK_SELECTOR).first
