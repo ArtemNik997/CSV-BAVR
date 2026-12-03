@@ -503,55 +503,167 @@ python magento_cart_agent.py --urls urls.txt --stop-on-success
 - Browser-Use по умолчанию отправляет анонимную телеметрию. Отключить: `ANONYMIZED_TELEMETRY=false` в `.env`.
 - Агент расходует токены DeepSeek (порядка центов на один сайт).
 
+## Запись адреса в checkout с QWFV
+
+Скрипт `capture_address_video.py` проходит по таблице `companies` в PostgreSQL и для каждой компании **без видео** записывает ролик ввода почтового адреса на форме checkout магазина Magento. Автозаполнение и подсказки адреса делает расширение QWFV, работающее в том же браузере. На видео видны SVG-курсор, подсветка и ripple при кликах (как в рекордере из тест-тасков). Готовые видео загружаются на веб-сервис (`POST /upload`), адрес и статус записываются обратно в `companies`.
+
+### Подготовка
+
+Требования: Python 3.9+, Playwright ≥ 1.59 (API `page.screencast`).
+
+```
+pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+1. Поднимите Docker-стек (`docker compose up --build`). Контейнер `db` публикует порт `127.0.0.1:5432`, поэтому инструмент на хосте подключается к базе напрямую.
+2. Загрузите компании через форму `http://localhost:8000/upload_companies` (формат CSV — в разделе «Компании и Impressum»).
+3. Расширение уже лежит в репозитории: `extensions/qwfv-integration-chrome-extension-1.0.0/` (папка с `manifest.json`). Другой путь задаётся через `--extension-dir`.
+4. В `.env` — подключение к БД `DB_*`. Если `DB_NAME`/`DB_USER`/`DB_PASSWORD` не заданы, они берутся из `POSTGRES_*`; `DB_HOST` по умолчанию `localhost`, `DB_PORT` — `5432`. `DEEPSEEK_API_KEY` нужен только когда адрес дозаполняется из Impressum.
+
+Браузер всегда headed, bundled Chromium, персистентный профиль. `--channel chrome/msedge` не поддерживается: Chrome/Edge больше не загружают распакованные расширения через флаги. По умолчанию профиль временный и удаляется в конце; `--profile-dir` сохраняет его между запусками (сессия и cookies сохраняются).
+
+### Запуск
+
+```
+python capture_address_video.py
+python capture_address_video.py --company "Rupp Onlineshop"
+python capture_address_video.py --limit 3 --stop-on-first
+python capture_address_video.py --dry-run
+python capture_address_video.py --address-only
+```
+
+| Опция                  | Значение                                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------------------- |
+| `--company "NAME"`     | обработать только эту компанию                                                            |
+| `--limit N`            | не более N компаний (0 — без ограничения)                                                 |
+| `--extension-dir PATH` | папка с расширением (по умолчанию `./extensions/qwfv-integration-chrome-extension-1.0.0`) |
+| `--profile-dir DIR`    | постоянный профиль Chrome (по умолчанию временный, удаляется в конце)                     |
+| `--server URL`         | веб-сервис для загрузки (по умолчанию `http://localhost:8000`)                            |
+| `--video-dir DIR`      | папка для видео (по умолчанию `./video_address`)                                          |
+| `--width` / `--height` | viewport и размер видео (по умолчанию 1440×900)                                           |
+| `--stop-on-first`      | остановиться после первой успешно записанной компании                                     |
+| `--no-upload`          | только запись: не загружать и не обновлять статус в БД                                    |
+| `--dry-run`            | только список компаний без видео, браузер не открывается                                  |
+| `--address-only`       | только дозаполнение адресов из Impressum, браузер не открывается                          |
+| `--env-file PATH`      | путь к `.env` (по умолчанию `.env`)                                                       |
+| `--output PATH`        | JSON результатов (по умолчанию `address_results.json`)                                    |
+
+Основные параметры можно задать переменными `QWFV_*` (см. `.env.example`). Флаги CLI имеют приоритет.
+
+### Как это работает
+
+1. **Выборка.** `LEFT JOIN videos`: обрабатываются только компании без строки в `videos` с непустым `video_url`. Повторный запуск пропускает компании, у которых видео уже есть.
+2. **Адрес.** Если пуст любой из `postcode`, `city`, `street`, `house_no`, запускается извлечение из Impressum и заполняются **только пустые** колонки (непустые не затираются). Если адрес не удалось дополнить, компания получает статус `3` (или `1`/`4`/`5` по причине) и пропускается.
+3. **Корзина и checkout.** В том же контексте с расширением: закрываются cookie-баннеры, добавляется товар, корзина проверяется независимо (`mage-cache-storage`), нажимается «Zur Kasse». Определяются Cloudflare и платформы не-Magento. Поля адреса на этом шаге не заполняются.
+4. **Запись.** Стартует ровно в момент видимости формы адреса (`page.screencast.start`), останавливается `stop()`. Курсор и клики рисует оверлей `cursor.js` (стрелка, жёлтая подсветка, ripple); `record_video_dir` одновременно не используется.
+5. **Сценарий ввода адреса** — см. ниже.
+6. **Загрузка и БД.** Видео уходит на `POST /upload` (upsert `videos`), в `companies` обновляются статус и `updated_at`. Результат по каждой компании пишется в `address_results.json` после каждой компании (атомарно через временный файл), в том числе при Ctrl+C.
+
+### Сценарий ввода адреса
+
+Строго по порядку (модуль `address_entry.py`):
+
+1. Страна — `Deutschland`, значение подтверждается перед продолжением.
+2. Индекс — клик мышью по полю, затем посимвольный ввод.
+3. Город — проверяется автозаполнение (опрос каждые 200 мс до 3 с). Если расширение заполнило город само, посимвольный ввод не нужен.
+4. Если не заполнился — город вводится **по буквам с паузой 500–700 мс после каждой**; после каждой буквы проверяется список подсказок, подходящий вариант выбирается **кликом мыши**.
+5. Улица — так же по буквам, выбор из списка мышью (обычно после первых букв).
+6. Номер дома дописывается в то же поле после улицы **через пробел** (`Bahnhofstr. 101`). Отдельное поле номера дома задаётся константой `HOUSE_NO_SELECTOR`.
+
+Заказ не отправляется, посторонние поля (email, имя, телефон) не заполняются.
+
+Детектор подсказок: контейнеры QWFV `.q-autocomplete-container` / `.q-autocomplete-suggestion` (устаревший список от прошлого поля отбрасывается по атрибуту `val`), запасной вариант — общие селекторы (`[role="option"]`, `[role="listbox"] li`, …) по видимому тексту. Сравнение мягкое: регистр, пробелы, точки, `ß/ss`, `Straße/Strasse/Str.` (`Bahnhofstraße` совпадает с `Bahnhofstr.`). Селекторы и паузы — константы в начале `address_entry.py`.
+
+### Результаты
+
+`address_results.json`: `generated_at`, `total`, `uploaded`, `results`. Поля записи: `company_name`, `status`, `video_path`, `video_url`, `address_source` (`db` или `impressum`), `country`, `city_autofilled`, `city_suggested`, `street_suggested`, `street_value`, `warnings`, `error`.
+
+| Статус                  | Значение                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------- |
+| `uploaded`              | видео записано и загружено, БД обновлена                                              |
+| `recorded_not_uploaded` | записано, но не загружено (`--no-upload` или нет `--server`)                          |
+| `skipped`               | адрес не удалось дополнить (нет сайта, нет Impressum, HTTP-ошибка); причина в `error` |
+| `extension_not_loaded`  | QWFV не обнаружено на странице checkout                                               |
+| `cloudflare_blocked`    | сайт закрыт Cloudflare (challenge)                                                    |
+| `not_magento`           | другая платформа (Shopify, WooCommerce, …) или платформа не определена                |
+| `cart_not_verified`     | товар не добавлен: товары не найдены или корзина пуста                                |
+| `checkout_not_reached`  | корзина подтверждена, но форма адреса не показана                                     |
+| `scenario_failed`       | исключение во время сценария (видео сохранено)                                        |
+| `scenario_incomplete`   | город/улица не выбраны из подсказок; видео сохранено, но не загружено                 |
+| `upload_failed`         | видео записано, но загрузка не удалась                                                |
+| `error`                 | непредвиденная ошибка; обработка остальных компаний продолжается                      |
+
+Пример итога прогона на `companies.csv` из репозитория:
+
+```
+Done: 3 uploaded, 5 not uploaded (of 8).
+```
+
+### Примечания
+
+- QWFV — content-script-only расширение (MV3, без service worker). Сообщение «Extension has no service worker» в логе нормально: загрузка проверяется на странице checkout по внедрённой ссылке `chrome-extension://<id>/css/qAutocomplete.css`, id расширения логируется.
+- Видео сохраняются в `./video_address` и загружаются **без zoom-сайдкара**, поэтому `process_status=none` и ffmpeg-обработка не запускается — zoom для этой задачи не нужен.
+- Ошибка одной компании не останавливает пакет: причина пишется в результаты, инструмент переходит к следующей.
+- Повторный импорт CSV обновляет CSV-колонки: пустые значения адреса в CSV очистят соответствующие колонки в БД (результаты обогащения при этом сохраняются). После такого импорта адреса будут снова дозаполнены из Impressum.
+
 ## Структура проекта
 
-| Файл                        | Назначение                                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `capture_video.py`          | читает CSV, вызывает `qscript.CaptureVideo_Magento`, загружает видео, ждёт обработку, открывает предпросмотр |
-| `qscript.py`                | запись видео, визуальные эффекты, захват zoom-событий (F5, `__zoomAt`), запись сайдкара                      |
-| `cursor.js`                 | визуальные эффекты                                                                                           |
-| `apply_zoom.py`             | разбор сайдкара, расчёт зума, ffmpeg `zoompan`, CLI                                                          |
-| `video_client.py`           | клиент веб-сервиса                                                                                           |
-| `web_service.py`            | Flask-сервис на PostgreSQL (`psycopg2`), загрузка, фоновая zoom-обработка, `/jobs`                           |
-| `app.wsgi`                  | точка входа mod_wsgi (`from web_service import app as application`)                                          |
-| `Dockerfile`                | образ Apache + mod_wsgi + Flask + ffmpeg на Debian                                                           |
-| `docker-compose.yml`        | сервисы `web` и `db`, тома, healthcheck                                                                      |
-| `docker/apache/videos.conf` | VirtualHost, WSGI, раздача `/media/` через `Alias`                                                           |
-| `docker/entrypoint.sh`      | ожидание БД, создание и миграция таблицы, запуск Apache                                                      |
-| `.env.example`              | шаблон переменных (без реальных паролей)                                                                     |
-| `.dockerignore`             | что не попадает в контекст сборки                                                                            |
-| `requirements.txt`          | зависимости (`playwright`, `flask`, `requests`, `psycopg2-binary`)                                           |
-| `requirements-dev.txt`      | зависимости для тестов (`pytest`)                                                                            |
-| `pytest.ini`                | настройки pytest                                                                                             |
-| `tests/`                    | юнит- и интеграционные тесты                                                                                 |
-| `input.csv`                 | пример входных данных                                                                                        |
-| `db.py`                     | подключение к PostgreSQL, `CompanyStatus`, `init_db()`, `write_company_result()`                             |
-| `impressum.py`              | загрузка страниц, поиск Impressum, оптимизация текста, клиент DeepSeek, маппинг и статусы                    |
-| `enrich_companies.py`       | скрипт обогащения: выборка из БД, цикл обработки, запись результатов                                         |
-| `magento_cart_agent.py`     | скрипт AI-агента: товар в корзину и форма checkout                                                           |
-| `urls.txt`                  | список ссылок для AI-агента                                                                                  |
+| Файл                                                  | Назначение                                                                                                   |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `capture_video.py`                                    | читает CSV, вызывает `qscript.CaptureVideo_Magento`, загружает видео, ждёт обработку, открывает предпросмотр |
+| `qscript.py`                                          | запись видео, визуальные эффекты, захват zoom-событий (F5, `__zoomAt`), запись сайдкара                      |
+| `cursor.js`                                           | визуальные эффекты                                                                                           |
+| `apply_zoom.py`                                       | разбор сайдкара, расчёт зума, ffmpeg `zoompan`, CLI                                                          |
+| `video_client.py`                                     | клиент веб-сервиса                                                                                           |
+| `web_service.py`                                      | Flask-сервис на PostgreSQL (`psycopg2`), загрузка, фоновая zoom-обработка, `/jobs`                           |
+| `app.wsgi`                                            | точка входа mod_wsgi (`from web_service import app as application`)                                          |
+| `Dockerfile`                                          | образ Apache + mod_wsgi + Flask + ffmpeg на Debian                                                           |
+| `docker-compose.yml`                                  | сервисы `web` и `db`, тома, healthcheck                                                                      |
+| `docker/apache/videos.conf`                           | VirtualHost, WSGI, раздача `/media/` через `Alias`                                                           |
+| `docker/entrypoint.sh`                                | ожидание БД, создание и миграция таблицы, запуск Apache                                                      |
+| `.env.example`                                        | шаблон переменных (без реальных паролей)                                                                     |
+| `.dockerignore`                                       | что не попадает в контекст сборки                                                                            |
+| `requirements.txt`                                    | зависимости (`playwright`, `flask`, `requests`, `psycopg2-binary`)                                           |
+| `requirements-dev.txt`                                | зависимости для тестов (`pytest`)                                                                            |
+| `pytest.ini`                                          | настройки pytest                                                                                             |
+| `tests/`                                              | юнит- и интеграционные тесты                                                                                 |
+| `input.csv`                                           | пример входных данных                                                                                        |
+| `db.py`                                               | подключение к PostgreSQL, `CompanyStatus`, `init_db()`, `write_company_result()`                             |
+| `impressum.py`                                        | загрузка страниц, поиск Impressum, оптимизация текста, клиент DeepSeek, маппинг и статусы                    |
+| `enrich_companies.py`                                 | скрипт обогащения: выборка из БД, цикл обработки, запись результатов                                         |
+| `magento_cart_agent.py`                               | скрипт AI-агента: товар в корзину и форма checkout                                                           |
+| `urls.txt`                                            | список ссылок для AI-агента                                                                                  |
+| `capture_address_video.py`                            | компании без видео → адрес из Impressum → checkout → запись ввода адреса → загрузка                          |
+| `address_entry.py`                                    | сценарий ввода адреса и детектор подсказок QWFV (вынесен для юнит-тестов)                                    |
+| `cart_checkout.py`                                    | детерминированный cart → checkout в контексте с расширением                                                  |
+| `extensions/qwfv-integration-chrome-extension-1.0.0/` | расширение QWFV (autocomplete/autofill формы адреса)                                                         |
 
 ## Частые проблемы
 
-| Симптом                                                     | Причина и решение                                                                                                            |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `Executable doesn't exist ... chrome.exe`                   | не установлен браузер: `python -m playwright install chromium`                                                               |
-| `exec ... no such file or directory` при старте `web`       | в `docker/entrypoint.sh` переводы строк CRLF: приведите к LF                                                                 |
-| `ModuleNotFoundError: No module named 'apply_zoom'` в `web` | образ собран до добавления файла: `docker compose up --build`                                                                |
-| `password authentication failed`                            | пароль изменён после создания тома: `docker compose down -v`                                                                 |
-| 500 с `'ascii' codec can't encode` при загрузке             | не применён `lang`/`locale` в `videos.conf`: пересоберите `docker compose up --build`                                        |
-| порт `8000` занят                                           | освободите порт или измените левую часть `8000:80` в `docker-compose.yml`                                                    |
-| рекордер: `UPLOAD FAILED`                                   | сервис не запущен или неверный адрес в `--server`                                                                            |
-| рекордер: `PROCESS FAILED: server did not return a job id`  | запущена старая версия сервиса: `docker compose up --build`                                                                  |
-| `POST /upload` вернул 400 `Invalid zoom sidecar`            | сайдкар не соответствует формату (см. раздел «Zoom-эффект»)                                                                  |
-| статус `failed`                                             | причина в поле `error` у `GET /jobs/<id>` и в `docker compose logs web`; повтор: `POST /jobs/<id>/process`                   |
-| `interrupted by service restart`                            | контейнер перезапускали во время обработки; повторите `POST /jobs/<id>/process`                                              |
-| `apply_zoom.py`: `ffmpeg not found`                         | установите ffmpeg и добавьте в `PATH` либо укажите `--ffmpeg <путь>`                                                         |
-| в видео нет зума                                            | нет `<видео>.webm.zoom.json` (запись с `QS_AUTO_ZOOM=0` без нажатий F5) или видео не обработано                              |
-| F5 не включает зум                                          | в headless клавиатуры нет, окно браузера должно быть активным; используйте `window.__zoomAt`                                 |
-| DuckDuckGo показывает ошибку 418                            | временная блокировка: подождите, смените сеть, запустите с окном                                                             |
-| автозум пропал, зум не включается сам                       | в этом окне PowerShell осталась `QS_AUTO_ZOOM=0`: `Remove-Item Env:QS_AUTO_ZOOM` или новое окно                              |
-| зум включается и сразу пропадает                            | F5 нажимали во время автоматического режима: используйте один режим (см. «Автоматический и ручной режим зума»)               |
-| `pytest -v` запускает и юнит-тесты, и интеграционные тесты  | осталась переменная `RUN_DOCKER_TESTS` в терминале, пропишите `Remove-Item Env:RUN_DOCKER_TESTS` или откройте новый терминал |
+| Симптом                                                         | Причина и решение                                                                                                                                                |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Executable doesn't exist ... chrome.exe`                       | не установлен браузер: `python -m playwright install chromium`                                                                                                   |
+| `exec ... no such file or directory` при старте `web`           | в `docker/entrypoint.sh` переводы строк CRLF: приведите к LF                                                                                                     |
+| `ModuleNotFoundError: No module named 'apply_zoom'` в `web`     | образ собран до добавления файла: `docker compose up --build`                                                                                                    |
+| `password authentication failed`                                | пароль изменён после создания тома: `docker compose down -v`                                                                                                     |
+| 500 с `'ascii' codec can't encode` при загрузке                 | не применён `lang`/`locale` в `videos.conf`: пересоберите `docker compose up --build`                                                                            |
+| порт `8000` занят                                               | освободите порт или измените левую часть `8000:80` в `docker-compose.yml`                                                                                        |
+| рекордер: `UPLOAD FAILED`                                       | сервис не запущен или неверный адрес в `--server`                                                                                                                |
+| рекордер: `PROCESS FAILED: server did not return a job id`      | запущена старая версия сервиса: `docker compose up --build`                                                                                                      |
+| `POST /upload` вернул 400 `Invalid zoom sidecar`                | сайдкар не соответствует формату (см. раздел «Zoom-эффект»)                                                                                                      |
+| статус `failed`                                                 | причина в поле `error` у `GET /jobs/<id>` и в `docker compose logs web`; повтор: `POST /jobs/<id>/process`                                                       |
+| `interrupted by service restart`                                | контейнер перезапускали во время обработки; повторите `POST /jobs/<id>/process`                                                                                  |
+| `apply_zoom.py`: `ffmpeg not found`                             | установите ffmpeg и добавьте в `PATH` либо укажите `--ffmpeg <путь>`                                                                                             |
+| в видео нет зума                                                | нет `<видео>.webm.zoom.json` (запись с `QS_AUTO_ZOOM=0` без нажатий F5) или видео не обработано                                                                  |
+| F5 не включает зум                                              | в headless клавиатуры нет, окно браузера должно быть активным; используйте `window.__zoomAt`                                                                     |
+| DuckDuckGo показывает ошибку 418                                | временная блокировка: подождите, смените сеть, запустите с окном                                                                                                 |
+| автозум пропал, зум не включается сам                           | в этом окне PowerShell осталась `QS_AUTO_ZOOM=0`: `Remove-Item Env:QS_AUTO_ZOOM` или новое окно                                                                  |
+| зум включается и сразу пропадает                                | F5 нажимали во время автоматического режима: используйте один режим (см. «Автоматический и ручной режим зума»)                                                   |
+| `extension_not_loaded`                                          | расширение не загрузилось: проверьте `--extension-dir` (в папке должен быть `manifest.json`) и что используется bundled Chromium, а не `--channel chrome/msedge` |
+| в логе «Extension has no service worker»                        | это нормально: у QWFV нет service worker, загрузка проверяется на странице checkout (см. «Запись адреса в checkout с QWFV»)                                      |
+| `Environment variable DB_NAME is not set` / нет соединения с БД | задайте `DB_*` или `POSTGRES_*` в `.env`; проверьте, что стек поднят и порт `5432` опубликован (`127.0.0.1:5432:5432` в `docker-compose.yml`)                    |
+| компания получила `scenario_incomplete`                         | город/улица не найдены в подсказках QWFV: смотрите `street_value` и `warnings` в результатах; видео сохранено локально, но не загружено                          |
+| `pytest -v` запускает и юнит-тесты, и интеграционные тесты      | осталась переменная `RUN_DOCKER_TESTS` в терминале, пропишите `Remove-Item Env:RUN_DOCKER_TESTS` или откройте новый терминал                                     |
 
 Проверка внутри контейнера: `docker compose exec web curl http://localhost/videos`, `docker compose exec web ffmpeg -version`, логи: `docker compose logs -f web`.
