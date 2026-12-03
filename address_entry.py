@@ -9,6 +9,12 @@ import qscript
 SUGGESTION_CONTAINER = ".q-autocomplete-container"
 SUGGESTION_ITEM = ".q-autocomplete-suggestion"
 
+SUGGESTION_FALLBACK_SELECTORS = (
+    '[role="option"]',
+    '[role="listbox"] li',
+    ".autocomplete-suggestion",
+)
+
 COUNTRY_SELECTOR = 'select[name="country_id"]'
 POSTCODE_SELECTOR = 'input[name="postcode"]'
 CITY_SELECTOR = 'input[name="city"]'
@@ -55,6 +61,15 @@ def find_suggestion(page, target: str, typed: str | None = None):
             item = items.nth(i)
             if normalize(item.get_attribute("val") or item.inner_text()) == wanted:
                 return item
+        # в конце find_suggestion, вместо голого return None:
+    for selector in SUGGESTION_FALLBACK_SELECTORS:
+        options = page.locator(selector)
+        for i in range(options.count()):
+            option = options.nth(i)
+            if not option.is_visible():
+                continue
+            if normalize(option.inner_text()) == wanted:  # текст, а не val
+                return option
     return None
 
 
@@ -116,6 +131,7 @@ def run_address_scenario(page, cur, address: dict) -> dict:
         "street_suggested": False,
         "street_value": "",
         "error": None,
+        "warnings": [],
     }
 
     # 1. Country = Deutschland
@@ -136,10 +152,14 @@ def run_address_scenario(page, cur, address: dict) -> dict:
     # 4. City by letters, only if it was not autofilled
     if not out["city_autofilled"]:
         out["city_suggested"] = type_and_pick(page, cur, city, address["city"])
+        if not out["city_suggested"]:
+            out["warnings"].append("city was not offered in the suggestion list")
 
     # 5. Street by letters, pick from the list with the mouse
     street = _field(page, STREET_SELECTOR)
     out["street_suggested"] = type_and_pick(page, cur, street, address["street"])
+    if not out["street_suggested"]:
+        out["warnings"].append("street was not offered in the suggestion list")
 
     # 6. House number after the street, separated by a blank
     if HOUSE_NO_SELECTOR:

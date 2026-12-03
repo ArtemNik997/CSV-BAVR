@@ -165,6 +165,15 @@ def parse_args(argv=None) -> argparse.Namespace:
     pre.add_argument("--env-file", default=".env")
     pre_args, _ = pre.parse_known_args(argv)
     load_env(pre_args.env_file)
+    os.environ.setdefault("DB_HOST", "localhost")
+    os.environ.setdefault("DB_PORT", "5432")
+    for pg, db in (
+        ("POSTGRES_DB", "DB_NAME"),
+        ("POSTGRES_USER", "DB_USER"),
+        ("POSTGRES_PASSWORD", "DB_PASSWORD"),
+    ):
+        if not os.environ.get(db) and os.environ.get(pg):
+            os.environ[db] = os.environ[pg]
 
     p = argparse.ArgumentParser(
         description="Record the postal-address entry on a Magento checkout "
