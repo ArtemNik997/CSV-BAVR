@@ -1,8 +1,4 @@
-"""Record the postal-address entry on a Magento checkout with the QWFV extension.
-
-Stage 1: launch headed Chromium with the QWFV extension in a persistent profile
-and verify that the extension is loaded.
-"""
+"""Record the postal-address entry on a Magento checkout with the QWFV extension."""
 
 from __future__ import annotations
 
@@ -33,7 +29,6 @@ from impressum import (
     normalize_url,
     optimize_text,
 )
-from cart_checkout import reach_checkout_address_form
 import qscript
 from address_entry import move_and_click, run_address_scenario
 from cart_checkout import ADDRESS_FORM_FIELD, reach_checkout_address_form
@@ -47,7 +42,6 @@ log = logging.getLogger("capture_address")
 DEFAULT_EXTENSION_DIR = "./extensions/qwfv-integration-chrome-extension-1.0.0"
 DEFAULT_WIDTH = 1440
 DEFAULT_HEIGHT = 900
-EXTENSION_WAIT_MS = 10_000
 ADDRESS_FIELDS = ("postcode", "city", "street", "house_no")
 
 DEFAULT_VIDEO_DIR = "./video_address"  # separate from ./video of the earlier tasks
@@ -407,27 +401,6 @@ def ensure_address(company: dict) -> dict:
 
     set_company_status(cid, CompanyStatus.OK)
     return {"ok": True, "source": "impressum", "error": None}
-
-
-def video_path_for(video_dir: str, company_name: str) -> Path:
-    safe = re.sub(r"[^\w.-]+", "_", company_name.strip()).strip("._") or "company"
-    return Path(video_dir) / f"{safe}.webm"
-
-
-def start_recording(page, video_path: Path, width: int, height: int) -> None:
-    """Start the video when the address form is visible: pointer + click highlight on.
-
-    Do not combine with record_video_dir: both use the same capture.
-    """
-    video_path.parent.mkdir(parents=True, exist_ok=True)
-    if video_path.exists():
-        video_path.unlink()
-    page.screencast.show_actions(cursor="pointer", duration=600)
-    page.screencast.start(path=str(video_path), size={"width": width, "height": height})
-
-
-def stop_recording(page) -> None:
-    page.screencast.stop()  # the file is written here
 
 
 def scenario_succeeded(outcome) -> bool:

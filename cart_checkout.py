@@ -34,7 +34,6 @@ CHECKOUT_URL_RE = re.compile(r"checkout|onepage|kasse", re.IGNORECASE)
 ADDRESS_FORM_FIELD = (
     'input[name="postcode"], input[name="zip"], input[autocomplete="postal-code"]'
 )
-COUNTRY_SELECT = 'select[name="country_id"]'
 
 CF_TITLE_RE = re.compile(
     r"just a moment|attention required|nur einen moment", re.IGNORECASE
