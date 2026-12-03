@@ -474,6 +474,18 @@ def record_company(context, company: dict, addr: dict, args) -> dict:
         if not flow["ok"]:
             log.warning("%s | %s: %s", name, flow["status"], flow["error"])
             return make_result(company, addr, flow["status"], error=flow["error"])
+        link = page.locator('link[href*="qAutocomplete.css"]').first
+        try:
+            link.wait_for(state="attached", timeout=5000)
+            ext_id = link.get_attribute("href").split("/")[2]
+            log.info("%s | QWFV extension detected: %s", name, ext_id)
+        except PlaywrightTimeoutError:
+            return make_result(
+                company,
+                addr,
+                "extension_not_loaded",
+                error="QWFV extension not detected on the page",
+            )
 
         print(f"[{name}] checkout address form is visible")
         video_path = os.path.join(args.video_dir, qscript._safe_name(name) + ".webm")
@@ -617,7 +629,16 @@ def main(argv=None) -> int:
             args.extension_dir, args.profile_dir, args.width, args.height
         ) as (context, ext_id):
             for company, addr in ready:
-                result = record_company(context, company, addr, args)
+                try:
+                    result = record_company(context, company, addr, args)
+                except Exception as err:
+                    log.exception("%s | unexpected error", company["company_name"])
+                    result = make_result(
+                        company,
+                        addr,
+                        "error",
+                        error=f"{type(err).__name__}: {str(err)[:200]}",
+                    )
                 results.append(result)
                 write_results(args.output, results)  # after EVERY company
                 if args.stop_on_first and result["status"] in SUCCESS_STATUSES:
