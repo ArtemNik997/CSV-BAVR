@@ -21,11 +21,29 @@ CITY_SELECTOR = 'input[name="city"]'
 STREET_SELECTOR = 'input[name="street[0]"]'
 HOUSE_NO_SELECTOR = None  # set if the form has a separate house-number field
 
+HOUSE_NO_CANDIDATES = (
+    'input[name="street[1]"]',
+    'input[name="house_no"]',
+    'input[name="houseNo"]',
+)
+
+
 COUNTRY_LABEL = "Deutschland"
 AUTOFILL_WAIT_MS = 3000
 AUTOFILL_TICK_MS = 200
+POSTCODE_LIST_HOLD_MS = 1000
 
 LETTER_PAUSE = (0.5, 0.7)  # seconds after every typed letter (required by the task)
+
+
+def _house_no_field(page):
+    if HOUSE_NO_SELECTOR:
+        return _field(page, HOUSE_NO_SELECTOR)
+    for sel in HOUSE_NO_CANDIDATES:
+        loc = _field(page, sel)
+        if loc.count():
+            return loc
+    return None
 
 
 def letter_pause_ms() -> int:
@@ -148,6 +166,9 @@ def run_address_scenario(page, cur, address: dict) -> dict:
     # 3. Was the city autofilled?
     city = _field(page, CITY_SELECTOR)
     out["city_autofilled"] = wait_city_autofilled(page, city)
+    # Hold a moment so the async postcode suggestion list renders on video
+    # before the next mouse click blurs the field and hides the list.
+    page.wait_for_timeout(POSTCODE_LIST_HOLD_MS)
 
     # 4. City by letters, only if it was not autofilled
     if not out["city_autofilled"]:
@@ -162,14 +183,23 @@ def run_address_scenario(page, cur, address: dict) -> dict:
         out["warnings"].append("street was not offered in the suggestion list")
 
     # 6. House number after the street, separated by a blank
-    if HOUSE_NO_SELECTOR:
-        move_and_click(page, cur, _field(page, HOUSE_NO_SELECTOR))
+    house_field = _house_no_field(page)
+    if house_field is not None:
+        move_and_click(page, cur, house_field)
         qscript._type_human(page, address["house_no"])
+        out["house_no_value"] = house_field.input_value().strip()
+        out["house_no_separate"] = True
     else:
         move_and_click(page, cur, street)
-        page.keyboard.press("End")  # keep the chosen street, append after it
+        page.keyboard.press("End")
         separator = "" if street.input_value().endswith(" ") else " "
         qscript._type_human(page, separator + address["house_no"])
+        out["house_no_value"] = (
+            address["house_no"]
+            if out["street_value"].endswith(address["house_no"])
+            else ""
+        )
+        out["house_no_separate"] = False
     out["street_value"] = street.input_value().strip()
 
     # 7. Nothing is submitted, no other fields are touched.

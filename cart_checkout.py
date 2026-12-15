@@ -18,8 +18,15 @@ from magento_cart_agent import CART_JS, DETECT_JS, normalize_cart
 
 # --- Selectors / texts: Magento defaults, adjust after the first real run ---------
 COOKIE_BUTTON_RE = re.compile(
-    r"^(alle|alles) (cookies )?akzeptieren$|accept all|^akzeptieren$|zustimmen|einverstanden",
+    r"^(alle|alles) (cookies )?(akzeptieren|zulassen|erlauben)$"
+    r"|accept all"
+    r"|^(cookies )?akzeptieren$"
+    r"|^akzeptieren$|zustimmen|einverstanden",
     re.IGNORECASE,
+)
+GDPR_BUTTON_SELECTORS = (
+    '[data-amgdprcookie-js="allow"]',  # "Alle Cookies zulassen"
+    '[data-amgdprcookie-js="accept"]',  # "Cookies akzeptieren"
 )
 ADD_TO_CART_RE = re.compile(r"in den warenkorb|add to cart", re.IGNORECASE)
 PRODUCT_LINK_SELECTOR = "a.product-item-link, .product-item-info a.product-item-photo"
@@ -58,6 +65,8 @@ GENERIC_PRODUCT_LINKS_JS = """
   return out;
 }
 """
+
+COUNTRY_SELECT = 'select[name="country_id"]'
 
 
 def _result(status, error=None, page=None, platform="unknown"):

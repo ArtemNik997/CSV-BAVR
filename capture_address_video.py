@@ -433,6 +433,9 @@ def make_result(
         "city_suggested": outcome.get("city_suggested"),
         "street_suggested": outcome.get("street_suggested"),
         "street_value": outcome.get("street_value"),
+        "street_value": outcome.get("street_value"),
+        "house_no": outcome.get("house_no_value"),
+        "house_no_separate_field": outcome.get("house_no_separate"),
         "warnings": outcome.get("warnings", []),
         "error": error,
     }
