@@ -6,6 +6,7 @@ import address_entry
 from address_entry import (
     AUTOFILL_TICK_MS,
     AUTOFILL_WAIT_MS,
+    HOUSE_NO_CANDIDATES,
     find_suggestion,
     letter_pause_ms,
     normalize,
@@ -270,10 +271,20 @@ class ScenarioField:
         return self.value
 
 
+class MissingField:
+    """Stands in for a locator that matches nothing."""
+
+    def count(self):
+        return 0
+
+    def is_visible(self):
+        return False
+
+
 @pytest.fixture
 def scenario(monkeypatch):
     """Patch the scenario's building blocks; returns a log of what it did."""
-    log = SimpleNamespace(typed=[], picked=[], keys=[], clicked=[])
+    log = SimpleNamespace(typed=[], picked=[], keys=[], clicked=[], waits=[])
     fields = {
         address_entry.POSTCODE_SELECTOR: ScenarioField(),
         address_entry.CITY_SELECTOR: ScenarioField(),
@@ -287,7 +298,9 @@ def scenario(monkeypatch):
     monkeypatch.setattr(address_entry, "HOUSE_NO_SELECTOR", None)
     monkeypatch.setattr(address_entry, "set_country", lambda page, cur: log.country_ok)
     monkeypatch.setattr(
-        address_entry, "_field", lambda page, selector: fields[selector]
+        address_entry,
+        "_field",
+        lambda page, selector: fields.get(selector, MissingField()),
     )
     monkeypatch.setattr(
         address_entry, "move_and_click", lambda page, cur, loc: log.clicked.append(loc)
@@ -305,7 +318,8 @@ def scenario(monkeypatch):
 
     monkeypatch.setattr(address_entry, "type_and_pick", fake_pick)
     log.page = SimpleNamespace(
-        keyboard=SimpleNamespace(press=lambda key: log.keys.append(key))
+        keyboard=SimpleNamespace(press=lambda key: log.keys.append(key)),
+        wait_for_timeout=lambda ms: log.waits.append(ms),
     )
     return log
 

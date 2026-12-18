@@ -79,7 +79,6 @@ def find_suggestion(page, target: str, typed: str | None = None):
             item = items.nth(i)
             if normalize(item.get_attribute("val") or item.inner_text()) == wanted:
                 return item
-        # в конце find_suggestion, вместо голого return None:
     for selector in SUGGESTION_FALLBACK_SELECTORS:
         options = page.locator(selector)
         for i in range(options.count()):
