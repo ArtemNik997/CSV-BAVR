@@ -100,9 +100,18 @@ UPLOAD_COMPANIES_PAGE = """<!doctype html>
 </html>
 """
 
+VIDEO_LINK_SECRET = os.environ.get("VIDEO_LINK_SECRET", "")
+VIDEO_BASE_URL = os.environ.get("VIDEO_BASE_URL", "http://localhost:8000").rstrip("/")
+
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024
+
+
+def require_secret() -> str:
+    if not VIDEO_LINK_SECRET:
+        raise RuntimeError("VIDEO_LINK_SECRET is not set")
+    return VIDEO_LINK_SECRET
 
 
 def init_db(retries=60, delay=2):
