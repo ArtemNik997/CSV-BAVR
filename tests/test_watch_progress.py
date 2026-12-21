@@ -69,10 +69,18 @@ def test_a_long_view_is_stored_with_greatest(client, db):
 
 
 @pytest.mark.parametrize("seconds", [0, 3, 5, 5.0])
-def test_views_of_five_seconds_or_less_are_ignored(client, db, seconds):
+def test_views_of_five_seconds_or_less_store_nothing(client, db, seconds):
     res = post(client, {"token": "t", "seconds": seconds})
-    assert res.status_code == 200
-    assert db.executed == [] and db.commits == 0
+    assert res.status_code == 200 and res.get_json() == {"video_opened": 12}
+    assert all("UPDATE" not in sql for sql, _ in db.executed)  # only a SELECT ran
+
+
+@pytest.mark.parametrize("seconds", [0, 3, 5, 12.4])
+def test_unknown_token_is_404_even_for_a_short_view(client, db, seconds):
+    db.row = None
+    res = post(client, {"token": "nope", "seconds": seconds})
+    assert res.status_code == 404
+    assert res.get_json() == {"error": "Link invalid or unknown"}
 
 
 def test_unknown_token_is_a_generic_404(client, db):
