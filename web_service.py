@@ -360,6 +360,13 @@ def company_to_dict(record):
     return data
 
 
+def video_src_and_type(video_url):
+    """Relative /media/... path and MIME type for the <source> tag."""
+    path = urlsplit(video_url).path  # "/media/ACME.webm", still percent-encoded
+    ext = posixpath.splitext(path)[1].lower()
+    return path, VIDEO_MIME_TYPES.get(ext, "video/webm")
+
+
 @app.route("/upload", methods=["POST"])
 def upload_video():
     if "file" not in request.files:
@@ -671,6 +678,30 @@ def get_company(company_name):
     if record is None:
         return jsonify({"error": "Company not found"}), 404
     return jsonify(company_to_dict(record)), 200
+
+
+@app.route("/watch", methods=["GET"])
+def watch():
+    token = request.args.get("id", "").strip()
+    if not token:
+        return jsonify({"error": "Link token is required"}), 400
+
+    record = fetch_one(get_db(), WATCH_SQL, (token,))
+    if record is None:
+        return jsonify({"error": "Link invalid or unknown"}), 404
+
+    video_src, mime_type = video_src_and_type(record["video_url"])
+    response = make_response(
+        render_template_string(
+            PLAYER_PAGE,
+            company_name=record["company_name"],
+            video_src=video_src,
+            mime_type=mime_type,
+        )
+    )
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
 
 
 if __name__ == "__main__":
