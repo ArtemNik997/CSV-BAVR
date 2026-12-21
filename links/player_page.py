@@ -87,9 +87,11 @@ PLAYER_PAGE = """<!doctype html>
       video.addEventListener(name, stopTimer);
     });
     video.addEventListener('ended', function () {
-      stopTimer();
-      report();
-      endscreen.hidden = false;
+    stopTimer();
+    report();
+    watched = 0;   // the next play-through counts as a new view
+    lastSent = 0;
+    endscreen.hidden = false;
     });
 
     window.addEventListener('pagehide', report);
