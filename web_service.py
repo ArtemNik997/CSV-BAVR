@@ -23,6 +23,7 @@ from flask import (
 
 import apply_zoom
 from db import COMPANIES_COLUMNS, CompanyStatus, connect, init_db as init_db_tables
+from links.player_page import PLAYER_PAGE
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
@@ -109,27 +110,6 @@ WATCH_SQL = """
     FROM companies c
     JOIN videos v ON v.company_name = c.company_name
     WHERE c.link_token = %s
-"""
-
-PLAYER_PAGE = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ company_name }} — video</title>
-</head>
-<body>
-  <h1>{{ company_name }}</h1>
-  <video id="player" width="640" height="360" controls>
-    <source src="{{ video_src }}" type="{{ mime_type }}">
-    Your browser does not support HTML5 video.
-  </video>
-  <div id="endscreen" hidden>
-    <a href="https://demo.magento.qaddress.com" target="_blank"
-       rel="noopener noreferrer">Try our Demo Shop</a>
-  </div>
-</body>
-</html>
 """
 
 VIDEO_BASE_URL = os.environ.get("VIDEO_BASE_URL", "http://localhost:8000").rstrip("/")
@@ -697,6 +677,7 @@ def watch():
             company_name=record["company_name"],
             video_src=video_src,
             mime_type=mime_type,
+            token=token,
         )
     )
     response.headers["Referrer-Policy"] = "no-referrer"
