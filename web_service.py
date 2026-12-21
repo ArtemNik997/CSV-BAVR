@@ -24,6 +24,7 @@ from flask import (
 import apply_zoom
 from db import COMPANIES_COLUMNS, CompanyStatus, connect, init_db as init_db_tables
 from links.player_page import PLAYER_PAGE
+from links.video_links import MIN_VIEW_SECONDS, ProgressError, parse_progress
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
@@ -111,6 +112,16 @@ WATCH_SQL = """
     JOIN videos v ON v.company_name = c.company_name
     WHERE c.link_token = %s
 """
+
+MAX_PROGRESS_BYTES = 4096
+
+UPDATE_VIDEO_OPENED_SQL = """
+    UPDATE companies
+    SET video_opened = GREATEST(video_opened, %s), updated_at = NOW()
+    WHERE link_token = %s
+    RETURNING video_opened
+"""
+
 
 VIDEO_BASE_URL = os.environ.get("VIDEO_BASE_URL", "http://localhost:8000").rstrip("/")
 
@@ -683,6 +694,41 @@ def watch():
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
     return response
+
+
+@app.route("/watch_progress", methods=["POST"])
+def watch_progress():
+    raw = request.stream.read(MAX_PROGRESS_BYTES + 1)
+    if len(raw) > MAX_PROGRESS_BYTES:
+        return jsonify({"error": "Request too large"}), 413
+
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        return jsonify({"error": "Invalid JSON"}), 400
+
+    try:
+        token, seconds = parse_progress(payload)
+    except ProgressError as e:
+        return jsonify({"error": str(e)}), 400
+
+    if seconds <= MIN_VIEW_SECONDS:
+        return jsonify({"status": "ignored"}), 200
+
+    db = get_db()
+    try:
+        with db.cursor() as cur:
+            cur.execute(UPDATE_VIDEO_OPENED_SQL, (int(round(seconds)), token))
+            row = cur.fetchone()
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        _log(f"[watch_progress] database error: {e}")
+        return jsonify({"error": "Database error"}), 500
+
+    if row is None:
+        return jsonify({"error": "Link invalid or unknown"}), 404
+    return jsonify({"video_opened": row["video_opened"]}), 200
 
 
 if __name__ == "__main__":
