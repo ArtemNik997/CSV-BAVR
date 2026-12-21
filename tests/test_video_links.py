@@ -1,9 +1,15 @@
 import hashlib
 import hmac
+import math
 
 import pytest
 
-from links.video_links import make_token
+from links.video_links import (
+    make_token,
+    MAX_VIEW_SECONDS,
+    ProgressError,
+    parse_progress,
+)
 
 SECRET = "test-secret"
 
@@ -37,3 +43,37 @@ def test_missing_secret_raises(monkeypatch):
     monkeypatch.delenv("VIDEO_LINK_SECRET", raising=False)
     with pytest.raises(RuntimeError):
         make_token(5)
+
+
+def test_parse_progress_accepts_a_valid_body():
+    assert parse_progress({"token": " abc ", "seconds": 12.3}) == ("abc", 12.3)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        [],
+        "x",
+        5,
+        {},
+        {"token": "t"},
+        {"seconds": 9},
+        {"token": "", "seconds": 9},
+        {"token": 5, "seconds": 9},
+        {"token": "t", "seconds": "9"},
+        {"token": "t", "seconds": None},
+        {"token": "t", "seconds": True},
+        {"token": "t", "seconds": -1},
+        {"token": "t", "seconds": math.nan},
+        {"token": "t", "seconds": math.inf},
+        {"token": "t", "seconds": 10**400},
+    ],
+)
+def test_parse_progress_rejects_bad_bodies(payload):
+    with pytest.raises(ProgressError):
+        parse_progress(payload)
+
+
+def test_parse_progress_clamps_absurd_values():
+    assert parse_progress({"token": "t", "seconds": 10**9})[1] == MAX_VIEW_SECONDS
