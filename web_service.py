@@ -121,6 +121,7 @@ UPDATE_VIDEO_OPENED_SQL = """
     WHERE link_token = %s
     RETURNING video_opened
 """
+SELECT_VIDEO_OPENED_SQL = "SELECT video_opened FROM companies WHERE link_token = %s"
 
 
 VIDEO_BASE_URL = os.environ.get("VIDEO_BASE_URL", "http://localhost:8000").rstrip("/")
@@ -712,13 +713,13 @@ def watch_progress():
     except ProgressError as e:
         return jsonify({"error": str(e)}), 400
 
-    if seconds <= MIN_VIEW_SECONDS:
-        return jsonify({"status": "ignored"}), 200
-
     db = get_db()
     try:
         with db.cursor() as cur:
-            cur.execute(UPDATE_VIDEO_OPENED_SQL, (int(round(seconds)), token))
+            if seconds > MIN_VIEW_SECONDS:
+                cur.execute(UPDATE_VIDEO_OPENED_SQL, (int(round(seconds)), token))
+            else:  # too short to count: only check the token, store nothing
+                cur.execute(SELECT_VIDEO_OPENED_SQL, (token,))
             row = cur.fetchone()
         db.commit()
     except Exception as e:
