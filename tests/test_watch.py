@@ -67,3 +67,20 @@ def test_response_does_not_leak_the_token_to_other_sites(client, db_returns):
     res = client.get("/watch?id=abc")
     assert res.headers["Referrer-Policy"] == "no-referrer"
     assert 'rel="noopener noreferrer"' in res.get_data(as_text=True)
+
+
+def test_page_has_tracking_script_and_end_screen(client, db_returns):
+    db_returns(ROW)
+    html = client.get("/watch?id=abc").get_data(as_text=True)
+    assert 'var TOKEN = "abc";' in html
+    assert "/watch_progress" in html
+    assert 'id="endscreen" hidden' in html
+    assert 'href="https://demo.magento.qaddress.com"' in html
+    assert "Try our Demo Shop" in html
+
+
+def test_hostile_token_cannot_break_out_of_the_script(client, db_returns):
+    db_returns(ROW)
+    html = client.get("/watch?id=%3C/script%3E").get_data(as_text=True)
+    assert html.count("</script>") == 1
+    assert "\\u003c/script\\u003e" in html
