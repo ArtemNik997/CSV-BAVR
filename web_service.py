@@ -6,8 +6,9 @@ import sys
 import tempfile
 import csv
 import io
+import posixpath
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from psycopg2.extras import Json
 from flask import (
@@ -17,6 +18,7 @@ from flask import (
     g,
     send_from_directory,
     render_template_string,
+    make_response,
 )
 
 import apply_zoom
@@ -96,6 +98,36 @@ UPLOAD_COMPANIES_PAGE = """<!doctype html>
   <p>Only <code>Company Name</code> is required. Re-uploading updates existing
      companies and keeps the extracted data.</p>
   <p><a href="{{ url_for('list_companies') }}">View companies (JSON)</a></p>
+</body>
+</html>
+"""
+
+VIDEO_MIME_TYPES = {".webm": "video/webm", ".mp4": "video/mp4", ".ogv": "video/ogg"}
+
+WATCH_SQL = """
+    SELECT c.company_name, v.video_url
+    FROM companies c
+    JOIN videos v ON v.company_name = c.company_name
+    WHERE c.link_token = %s
+"""
+
+PLAYER_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ company_name }} — video</title>
+</head>
+<body>
+  <h1>{{ company_name }}</h1>
+  <video id="player" width="640" height="360" controls>
+    <source src="{{ video_src }}" type="{{ mime_type }}">
+    Your browser does not support HTML5 video.
+  </video>
+  <div id="endscreen" hidden>
+    <a href="https://demo.magento.qaddress.com" target="_blank"
+       rel="noopener noreferrer">Try our Demo Shop</a>
+  </div>
 </body>
 </html>
 """
