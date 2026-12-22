@@ -10,6 +10,7 @@ from web_service import COMPANY_SELECT, company_to_dict
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc)
 NOW_ISO = "2026-11-23T12:00:00+00:00"
 COLUMN_NAMES = [name for name, _ in COMPANIES_COLUMNS]
+PUBLIC_COLUMN_NAMES = [n for n in COLUMN_NAMES if n != "link_token"]
 
 
 def make_record(id=1, company_name="ACME GmbH", status=None, **overrides):
@@ -25,13 +26,13 @@ def make_record(id=1, company_name="ACME GmbH", status=None, **overrides):
 
 def test_company_select_lists_every_column_once():
     selected = [c.strip() for c in COMPANY_SELECT.split(",")]
-    assert set(selected) == {"id", "company_name", *COLUMN_NAMES}
+    assert set(selected) == {"id", "company_name", *PUBLIC_COLUMN_NAMES}
     assert len(selected) == len(set(selected))
 
 
 def test_result_contains_all_columns_and_status_name():
     keys = set(company_to_dict(make_record()))
-    assert keys == {"id", "company_name", "status_name", *COLUMN_NAMES}
+    assert keys == {"id", "company_name", "status_name", *PUBLIC_COLUMN_NAMES}
 
 
 def test_dates_become_iso_strings():
@@ -317,3 +318,12 @@ def test_name_is_never_interpolated_into_sql(client, fake_db):
     sql, params = db.queries[-1]
     assert "DROP TABLE" not in sql
     assert params == (evil,)
+
+
+def test_link_token_is_never_selected_or_returned():
+    selected = [c.strip() for c in COMPANY_SELECT.split(",")]
+    assert "link_token" not in selected
+    record = make_record(link_token="secret-token", video_opened=12)
+    data = company_to_dict(record)
+    assert "link_token" not in data
+    assert data["video_opened"] == 12
