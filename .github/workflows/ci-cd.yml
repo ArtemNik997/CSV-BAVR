@@ -66,6 +66,9 @@ jobs:
       - name: Check Docker Compose configuration
         run: docker compose config --quiet
 
+      - name: Generate a throwaway link secret
+        run: echo "VIDEO_LINK_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+
       - name: Run integration tests
         env:
           RUN_DOCKER_TESTS: '1'
