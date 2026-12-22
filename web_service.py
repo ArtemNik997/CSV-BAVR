@@ -74,7 +74,10 @@ UPSERT_COMPANY_SQL = """
     RETURNING (xmax = 0) AS inserted
 """
 
-COMPANY_SELECT = "id, company_name, " + ", ".join(n for n, _ in COMPANIES_COLUMNS)
+PRIVATE_COMPANY_COLUMNS = {"link_token"}  # never returned by the public API
+COMPANY_SELECT = "id, company_name, " + ", ".join(
+    n for n, _ in COMPANIES_COLUMNS if n not in PRIVATE_COMPANY_COLUMNS
+)
 
 UPLOAD_COMPANIES_PAGE = """<!doctype html>
 <html lang="en">
@@ -341,6 +344,9 @@ def parse_companies_csv(text):
 
 def company_to_dict(record):
     data = dict(record)
+    for key in PRIVATE_COMPANY_COLUMNS:
+        data.pop(key, None)
+
     status = data.get("status")
     try:
         data["status_name"] = CompanyStatus(status).name if status is not None else None
